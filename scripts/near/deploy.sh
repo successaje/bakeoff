@@ -15,7 +15,7 @@
 #     check what the challenge runs with scripts/near/verify-contract.sh
 #
 # Environment overrides: RULES_FILE, TEST_SET_FILE, CHALLENGE_NAME, CHALLENGE_BALANCE,
-# INTENTS and SERVICE_FEE (see below)
+# INTENTS, SERVICE_FEE and BEARER (see below)
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 
@@ -49,6 +49,15 @@ case "${SERVICE_FEE:-}" in
   *) echo "SERVICE_FEE must be <account>:<basis points>, e.g. board.near:250" >&2; exit 1 ;;
 esac
 
+# The Bearer contract a sealed vault prize may come from: Bearer (bearervault.xyz) is a separate
+# project by the same author. bearer.testnet on testnet; none on mainnet, where vault prizes have
+# not run yet. BEARER=none takes no vault prize, BEARER=<account> another Bearer contract.
+case "${BEARER:-}" in
+  none) BEARER_CONTRACT= ;;
+  "") if [ "$NETWORK" = testnet ]; then BEARER_CONTRACT=bearer.testnet; else BEARER_CONTRACT=; fi ;;
+  *) BEARER_CONTRACT="$BEARER" ;;
+esac
+
 for tool in near outlayer cargo python3; do
   command -v "$tool" >/dev/null || { echo "missing required tool: $tool" >&2; exit 1; }
 done
@@ -75,9 +84,9 @@ CONTRACT_WASM=target/near/bakeoff_contract.wasm
 # variables commonly lose them, and the evaluator hashes what it receives.
 TEST_SET_SHA256=$(python3 -I -c 'import hashlib, sys; print(hashlib.sha256(open(sys.argv[1], encoding="utf-8").read().rstrip("\n").encode()).hexdigest())' "$TEST_SET_FILE")
 INIT_ARGS=$(python3 -I - "$RULES_FILE" "$OUTLAYER" "$EVALUATOR_URL" "$EVALUATOR_SHA256" \
-  "$SECRETS_PROFILE" "$BAKEOFF_ACCOUNT" "$TEST_SET_SHA256" "$INTENTS_ROUTE" "${SERVICE_FEE:-}" <<'EOF'
+  "$SECRETS_PROFILE" "$BAKEOFF_ACCOUNT" "$TEST_SET_SHA256" "$INTENTS_ROUTE" "${SERVICE_FEE:-}" "$BEARER_CONTRACT" <<'EOF'
 import json, sys
-rules, outlayer, url, sha, profile, owner, test_set_sha, route, fee = sys.argv[1:]
+rules, outlayer, url, sha, profile, owner, test_set_sha, route, fee, bearer = sys.argv[1:]
 wrap, _, verifier = route.partition(",")
 fee_account, _, fee_bps = fee.rpartition(":")
 print(json.dumps({
@@ -89,6 +98,7 @@ print(json.dumps({
     "test_set_sha256": test_set_sha,
     "intents": {"wrap": wrap, "verifier": verifier} if route else None,
     "service_fee": {"account": fee_account, "bps": int(fee_bps)} if fee else None,
+    "bearer": bearer or None,
 }))
 EOF
 )
