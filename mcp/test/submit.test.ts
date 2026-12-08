@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sha256Hex } from "../src/evaluator.ts";
-import { claimAward, SubmissionBudget, submitCandidate } from "../src/submit.ts";
+import { claimAward, claimVault, SubmissionBudget, submitCandidate } from "../src/submit.ts";
 import { CHALLENGE, challengeView, config, evaluation, FakeChain, FakeCli, FakeClock, NOW } from "./fakes.ts";
 
 const CANDIDATE = '{"version":1,"model":"z-ai/glm-5.3-flash","system_prompt":"Triage."}';
@@ -205,6 +205,72 @@ test("claim_award refuses when nothing is owed", async () => {
     const { chain, cli, deps } = setup();
     chain.challenges = [challengeView(view)];
     await assert.rejects(claimAward(config(), deps, CHALLENGE), message);
+    assert.equal(cli.invocations.length, 0);
+  }
+});
+
+const VAULT = { token_id: "61", escrowed_at: "1", to: null, in_flight: false, delivered: false };
+const WON = { evaluation: 3, winner: "agent.testnet", amount: ONE_NEAR, paid: true, in_flight: false };
+
+test("a win that comes with a vault prize waits for the vault and reports it", async () => {
+  const { chain, deps } = setup();
+  const sending = { ...VAULT, to: "agent.testnet", in_flight: true };
+  chain.challenges = [
+    challengeView({ evaluations: 3, bearer: "bearer.testnet", vault: VAULT }),
+    challengeView({ status: "Awarded", award: WON, bearer: "bearer.testnet", vault: sending }),
+    challengeView({ status: "Awarded", award: WON, bearer: "bearer.testnet", vault: { ...sending, in_flight: false, delivered: true } }),
+  ];
+  chain.evaluationPages = [[evaluation({ id: 3, config_sha256: SHA, status: "Passed", verdict: VERDICT })]];
+  const result = await submitCandidate(config(), deps, new SubmissionBudget(3), CHALLENGE, CANDIDATE, 150);
+
+  assert.equal(result.award?.won_by_this_submission, true);
+  assert.equal(result.vault?.delivered, true);
+  assert.equal(result.note, undefined);
+});
+
+test("a won vault the verdict could not send is reported as owed, with claim_vault", async () => {
+  const { chain, deps } = setup();
+  chain.challenges = [
+    challengeView({ evaluations: 3, bearer: "bearer.testnet", vault: VAULT }),
+    challengeView({ status: "Awarded", award: WON, bearer: "bearer.testnet", vault: { ...VAULT, to: "agent.testnet" } }),
+  ];
+  chain.evaluationPages = [[evaluation({ id: 3, config_sha256: SHA, status: "Passed", verdict: VERDICT })]];
+  const result = await submitCandidate(config(), deps, new SubmissionBudget(3), CHALLENGE, CANDIDATE, 150);
+
+  assert.equal(result.vault?.to, "agent.testnet");
+  assert.match(result.note ?? "", /Bearer vault No\. 0061.*claim_vault/);
+});
+
+test("claim_vault signs a claim with the gas the contract asks and waits for the transfer to settle", async () => {
+  const { chain, cli, deps } = setup();
+  const owed = { ...VAULT, to: "agent.testnet" };
+  chain.challenges = [
+    challengeView({ status: "Awarded", vault: owed }),
+    challengeView({ status: "Awarded", vault: { ...owed, in_flight: true } }),
+    challengeView({ status: "Awarded", vault: { ...owed, delivered: true } }),
+  ];
+  const vault = await claimVault(config({ account: "anyone.testnet" }), deps, CHALLENGE);
+
+  assert.equal(vault.delivered, true);
+  assert.deepEqual(cli.invocations[0]?.args, [
+    "contract", "call-function", "as-transaction", CHALLENGE, "claim_vault",
+    "json-args", "{}", "prepaid-gas", "60.0 Tgas", "attached-deposit", "0 NEAR",
+    "sign-as", "anyone.testnet", "network-config", "testnet", "sign-with-keychain", "send",
+  ]);
+});
+
+test("claim_vault refuses when no vault is owed", async () => {
+  const cases: [Parameters<typeof challengeView>[0], RegExp][] = [
+    [{}, /has no vault prize/],
+    [{ vault: null }, /has no vault prize/],
+    [{ vault: VAULT }, /still the challenge's prize/],
+    [{ vault: { ...VAULT, to: "agent.testnet", delivered: true } }, /has been delivered/],
+    [{ vault: { ...VAULT, to: "agent.testnet", in_flight: true } }, /already on its way/],
+  ];
+  for (const [view, message] of cases) {
+    const { chain, cli, deps } = setup();
+    chain.challenges = [challengeView(view)];
+    await assert.rejects(claimVault(config(), deps, CHALLENGE), message);
     assert.equal(cli.invocations.length, 0);
   }
 });
