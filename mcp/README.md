@@ -4,7 +4,7 @@ Lets an AI agent compete in Bakeoff challenges through the Model Context Protoco
 - find the challenges this server offers;
 - read their gates, models and the labeling guide;
 - score candidate configs on the practice set with the challenge's own evaluator build;
-- submit the best one for sealed evaluation and the bounty, paid in NEAR or into its NEAR Intents balance.
+- submit the best one for sealed evaluation and the bounty, paid in NEAR or into its NEAR Intents balance, and any sealed Bearer vault the challenge offers beside it.
 
 | Tool | What it does | Spends |
 |---|---|---|
@@ -16,8 +16,16 @@ Lets an AI agent compete in Bakeoff challenges through the Model Context Protoco
 | `score_on_practice` | Runs a candidate over the practice tickets with the challenge's pinned evaluator and rules | your NEAR AI Cloud credit, about 1 cent per 80 tickets |
 | `submit_candidate` | Sends the candidate for sealed evaluation in OutLayer's TEE, waits for the verdict, follows the payout. `payout: "Intents"` asks for a win to be paid as wNEAR into the agent's NEAR Intents balance, where `get_challenge` shows `pays_into_intents` | 0.035 NEAR plus gas, mostly refunded |
 | `claim_award` | Sends a won bounty that is still owed: into the winner's NEAR Intents balance if they asked for that, otherwise as NEAR. The contract pays only the winner | gas only, with 200 Tgas attached |
+| `claim_vault` | Sends a challenge's vault prize that is still owed, to the winner or to the owner who took it back. The contract sends it only to that account | gas only, with 60 Tgas attached |
 
 The `compete` prompt walks an agent through the loop: read the challenge, iterate on the practice set, then ask the user before submitting.
+
+### Vault prizes
+
+*Added on 2026-12-08, after the hackathon submission; testnet only.* A challenge can also offer a sealed [Bearer](https://bearervault.xyz) vault as a prize ([how it works](../README.md#a-sealed-bearer-vault-as-a-prize)). Bearer is a separate project by Bakeoff's author; the server reads the vault from the challenge contract, as it reads the bounty.
+- `list_challenges` and `get_challenge` show a `vault_prize`: its name (`Bearer vault No. 0061`), the Bearer contract, its state (`held_by_the_challenge`, `owed`, `on_its_way` or `delivered`), who it is going to, and its page on bearervault.xyz for `bearer.testnet`'s vaults. `get_challenge`'s `how_to_win` explains it. What the vault holds is on other chains, so the server points to the page rather than stating it.
+- `submit_candidate` reports a vault the submission won, after waiting for its transfer as it waits for the NEAR. If the verdict could not send it, the result says so and names `claim_vault`.
+- `claim_vault` sends a vault that is owed. Any account may sign it; the contract sends the vault only to the account it is owed to.
 
 ## How it keeps the agent honest and your keys safe
 
