@@ -142,6 +142,14 @@ fn new_contract_with(intents: Option<IntentsRoute>) -> Contract {
 }
 
 fn new_contract_full(intents: Option<IntentsRoute>, service_fee: Option<ServiceFee>) -> Contract {
+    deploy(intents, service_fee, None)
+}
+
+fn deploy(
+    intents: Option<IntentsRoute>,
+    service_fee: Option<ServiceFee>,
+    bearer: Option<AccountId>,
+) -> Contract {
     testing_env!(context("owner.testnet").build());
     Contract::new(
         account("owner.testnet"),
@@ -158,6 +166,7 @@ fn new_contract_full(intents: Option<IntentsRoute>, service_fee: Option<ServiceF
         TEST_SET_SHA.into(),
         intents,
         service_fee,
+        bearer,
     )
 }
 
@@ -204,6 +213,7 @@ fn owner_is_the_named_sponsor_even_when_the_contract_initialises_itself() {
         TEST_SET_SHA.into(),
         None,
         None,
+        None,
     );
     assert_eq!(contract.get_challenge().owner, account("owner.testnet"));
 }
@@ -244,6 +254,7 @@ fn rejects_malformed_commitments() {
         },
         RULES.into(),
         TEST_SET_SHA.into(),
+        None,
         None,
         None,
     );
@@ -1274,4 +1285,440 @@ fn an_intents_payout_deposits_the_bounty_less_the_fee() {
             .saturating_add(won.service_fee),
         near(5)
     );
+}
+
+// A sealed Bearer vault as a prize.
+
+const BEARER: &str = "bearer.testnet";
+const VAULT: &str = "46";
+
+/// A draft that takes vaults from bearer.testnet.
+fn vault_challenge() -> Contract {
+    deploy(None, None, Some(account(BEARER)))
+}
+
+/// The hook `nft_contract` calls after moving `token_id` here, sent by `sender` from its own holdings.
+fn transfer_in(contract: &mut Contract, nft_contract: &str, sender: &str, token_id: &str) -> bool {
+    call_at(nft_contract, NOW, NearToken::from_yoctonear(0));
+    contract.nft_on_transfer(
+        account(sender),
+        account(sender),
+        token_id.into(),
+        String::new(),
+    )
+}
+
+/// A challenge with vault 46 escrowed and `bounty` NEAR funded, opened until `CLOSES_AT`.
+fn open_vault_challenge(bounty: u128) -> Contract {
+    let mut contract = vault_challenge();
+    assert!(!transfer_in(&mut contract, BEARER, "owner.testnet", VAULT));
+    if bounty > 0 {
+        call_at("owner.testnet", NOW, near(bounty));
+        contract.fund();
+    }
+    call_at("owner.testnet", NOW, NearToken::from_yoctonear(0));
+    contract.open(U64(CLOSES_AT));
+    contract
+}
+
+fn escrowed(contract: &Contract) -> VaultPrize {
+    contract.get_challenge().vault.expect("a vault")
+}
+
+/// The `nft_transfer` calls the last call made to the Bearer contract, as (receiver, token, deposit).
+fn vault_transfers() -> Vec<(String, String, NearToken)> {
+    calls_to(BEARER)
+        .into_iter()
+        .filter(|(method, ..)| method == "nft_transfer")
+        .map(|(_, deposit, args)| {
+            (
+                args["receiver_id"].as_str().unwrap().to_string(),
+                args["token_id"].as_str().unwrap().to_string(),
+                deposit,
+            )
+        })
+        .collect()
+}
+
+fn vault_sent(contract: &mut Contract, time: u64, result: PromiseResult) {
+    callback_at(time, result);
+    contract.on_vault_sent();
+}
+
+/// `claim_vault` or `withdraw_vault`'s caller, with `tgas` attached.
+fn call_with_gas(predecessor: &str, time: u64, tgas: u64) {
+    let mut ctx = context(predecessor);
+    ctx.block_timestamp(time)
+        .attached_deposit(NearToken::from_yoctonear(0))
+        .prepaid_gas(Gas::from_tgas(tgas));
+    testing_env!(ctx.build());
+}
+
+fn logged(event: &str) -> bool {
+    get_logs()
+        .iter()
+        .any(|log| log.contains(&format!("\"event\":\"{event}\"")))
+}
+
+#[test]
+fn the_owner_escrows_a_vault_in_a_draft() {
+    let mut contract = vault_challenge();
+    assert_eq!(contract.get_challenge().bearer, Some(account(BEARER)));
+    let returned = transfer_in(&mut contract, BEARER, "owner.testnet", VAULT);
+    assert!(!returned, "the vault is kept");
+    assert_eq!(
+        escrowed(&contract),
+        VaultPrize {
+            token_id: VAULT.into(),
+            escrowed_at: U64(NOW),
+            to: None,
+            in_flight: false,
+            delivered: false,
+        }
+    );
+    assert!(logged("vault_escrowed"));
+}
+
+#[test]
+fn a_token_from_another_nft_contract_is_handed_back() {
+    let mut contract = vault_challenge();
+    assert!(transfer_in(
+        &mut contract,
+        "other-nft.testnet",
+        "owner.testnet",
+        VAULT
+    ));
+    assert_eq!(contract.get_challenge().vault, None);
+    assert!(!logged("vault_escrowed"));
+    assert!(get_logs()[0].contains("only from its Bearer contract"));
+}
+
+#[test]
+fn a_vault_from_anyone_but_the_owner_is_handed_back() {
+    let mut contract = vault_challenge();
+    assert!(transfer_in(&mut contract, BEARER, "mallory.testnet", VAULT));
+    // Sent by the owner, but from someone else's holdings: also refused.
+    call_at(BEARER, NOW, NearToken::from_yoctonear(0));
+    assert!(contract.nft_on_transfer(
+        account("owner.testnet"),
+        account("mallory.testnet"),
+        VAULT.into(),
+        String::new()
+    ));
+    assert_eq!(contract.get_challenge().vault, None);
+    assert!(get_logs()[0].contains("only the challenge owner can escrow a vault"));
+}
+
+#[test]
+fn a_vault_after_opening_is_handed_back() {
+    let mut contract = vault_challenge();
+    call_at("owner.testnet", NOW, NearToken::from_yoctonear(0));
+    contract.open(U64(CLOSES_AT));
+    assert!(transfer_in(&mut contract, BEARER, "owner.testnet", VAULT));
+    assert_eq!(contract.get_challenge().vault, None);
+    assert!(get_logs()[0].contains("before the challenge opens"));
+}
+
+#[test]
+fn a_second_vault_is_handed_back() {
+    let mut contract = vault_challenge();
+    assert!(!transfer_in(&mut contract, BEARER, "owner.testnet", VAULT));
+    assert!(transfer_in(&mut contract, BEARER, "owner.testnet", "47"));
+    assert_eq!(escrowed(&contract).token_id, VAULT);
+}
+
+#[test]
+fn a_challenge_without_a_bearer_contract_takes_no_vault() {
+    let mut contract = new_contract();
+    assert_eq!(contract.get_challenge().bearer, None);
+    assert!(transfer_in(&mut contract, BEARER, "owner.testnet", VAULT));
+    assert_eq!(contract.get_challenge().vault, None);
+}
+
+#[test]
+#[should_panic(expected = "the Bearer contract must be another account")]
+fn the_bearer_contract_must_be_another_account() {
+    deploy(None, None, Some(account("challenge.bakeoff.testnet")));
+}
+
+#[test]
+fn opening_records_the_vault_prize() {
+    open_vault_challenge(5);
+    let opened = get_logs()
+        .into_iter()
+        .find(|log| log.contains("\"event\":\"challenge_opened\""))
+        .expect("challenge_opened");
+    assert!(opened.contains(r#""vault":{"contract":"bearer.testnet","token_id":"46"}"#));
+}
+
+#[test]
+fn the_winner_is_sent_the_vault_with_the_award() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    assert_eq!(transfers(), [(account("contributor.testnet"), near(5))]);
+    assert_eq!(
+        vault_transfers(),
+        [(
+            "contributor.testnet".to_string(),
+            VAULT.to_string(),
+            NearToken::from_yoctonear(1)
+        )]
+    );
+    let vault = escrowed(&contract);
+    assert_eq!(vault.to, Some(account("contributor.testnet")));
+    assert!(vault.in_flight && !vault.delivered);
+    assert!(get_logs().iter().any(
+        |log| log.contains("\"event\":\"bounty_awarded\"") && log.contains("\"vault\":\"46\"")
+    ));
+
+    vault_sent(
+        &mut contract,
+        NOW + 2,
+        PromiseResult::Successful(Vec::new()),
+    );
+    let vault = escrowed(&contract);
+    assert!(vault.delivered && !vault.in_flight);
+    assert!(logged("vault_delivered"));
+    assert_eq!(contract.get_challenge().status, ChallengeStatus::Awarded);
+}
+
+#[test]
+fn a_vault_alone_can_be_the_prize() {
+    let mut contract = open_vault_challenge(0);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    assert!(transfers().is_empty());
+    assert_eq!(vault_transfers().len(), 1);
+    let won = award(&contract);
+    assert!(won.paid);
+    assert_eq!(won.amount, NearToken::from_yoctonear(0));
+}
+
+#[test]
+fn a_verdict_without_the_gas_leaves_the_vault_for_anyone_to_send() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    // Only the callback's own 30 Tgas, as from a submission sent with the 220 Tgas minimum.
+    let mut ctx = context("challenge.bakeoff.testnet");
+    ctx.block_timestamp(NOW + 1)
+        .attached_deposit(NearToken::from_yoctonear(0))
+        .prepaid_gas(RESULT_CALLBACK_GAS);
+    testing_env!(
+        ctx.build(),
+        near_sdk::test_vm_config(),
+        RuntimeFeesConfig::test(),
+        Default::default(),
+        vec![PromiseResult::Successful(passing_verdict().into_bytes())]
+    );
+    contract.on_evaluation_result(id);
+    assert_eq!(transfers(), [(account("contributor.testnet"), near(5))]);
+    assert!(vault_transfers().is_empty());
+    let vault = escrowed(&contract);
+    assert_eq!(vault.to, Some(account("contributor.testnet")));
+    assert!(!vault.in_flight && !vault.delivered);
+
+    call_with_gas("anyone.testnet", NOW + 2, 50);
+    contract.claim_vault();
+    assert_eq!(
+        vault_transfers(),
+        [(
+            "contributor.testnet".to_string(),
+            VAULT.to_string(),
+            NearToken::from_yoctonear(1)
+        )]
+    );
+    assert!(escrowed(&contract).in_flight);
+}
+
+#[test]
+fn a_failed_vault_transfer_stays_owed_to_the_winner() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    vault_sent(&mut contract, NOW + 2, PromiseResult::Failed);
+    let vault = escrowed(&contract);
+    assert_eq!(vault.to, Some(account("contributor.testnet")));
+    assert!(!vault.in_flight && !vault.delivered);
+    assert!(logged("vault_delivery_failed"));
+
+    call_with_gas("anyone.testnet", NOW + 3, 50);
+    contract.claim_vault();
+    assert_eq!(vault_transfers()[0].0, "contributor.testnet");
+    vault_sent(
+        &mut contract,
+        NOW + 4,
+        PromiseResult::Successful(Vec::new()),
+    );
+    assert!(escrowed(&contract).delivered);
+}
+
+#[test]
+#[should_panic(expected = "the vault is already on its way")]
+fn the_vault_is_not_sent_twice_while_in_flight() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    call_with_gas("anyone.testnet", NOW + 2, 50);
+    contract.claim_vault();
+}
+
+#[test]
+#[should_panic(expected = "the vault has been delivered")]
+fn a_delivered_vault_is_not_sent_again() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    vault_sent(
+        &mut contract,
+        NOW + 2,
+        PromiseResult::Successful(Vec::new()),
+    );
+    call_with_gas("anyone.testnet", NOW + 3, 50);
+    contract.claim_vault();
+}
+
+#[test]
+#[should_panic(expected = "the vault is still the challenge's prize")]
+fn nobody_can_claim_a_vault_before_it_is_won() {
+    let mut contract = open_vault_challenge(5);
+    call_with_gas("contributor.testnet", NOW + 1, 50);
+    contract.claim_vault();
+}
+
+#[test]
+#[should_panic(expected = "attach at least 50 Tgas to send the vault")]
+fn a_vault_claim_needs_the_gas_to_send_it() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    vault_sent(&mut contract, NOW + 2, PromiseResult::Failed);
+    call_with_gas("anyone.testnet", NOW + 3, 30);
+    contract.claim_vault();
+}
+
+#[test]
+fn an_unwon_vault_returns_to_the_owner_after_the_deadline() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &failing_verdict());
+    assert!(vault_transfers().is_empty());
+
+    call_with_gas("owner.testnet", CLOSES_AT, 50);
+    contract.withdraw_vault();
+    assert_eq!(
+        vault_transfers(),
+        [(
+            "owner.testnet".to_string(),
+            VAULT.to_string(),
+            NearToken::from_yoctonear(1)
+        )]
+    );
+    assert_eq!(contract.get_challenge().status, ChallengeStatus::Closed);
+    assert!(logged("challenge_closed") && logged("vault_withdrawn"));
+    vault_sent(
+        &mut contract,
+        CLOSES_AT + 1,
+        PromiseResult::Successful(Vec::new()),
+    );
+    let vault = escrowed(&contract);
+    assert!(vault.delivered);
+    assert_eq!(vault.to, Some(account("owner.testnet")));
+
+    // The vault closed the challenge; the bounty can still be taken back after it.
+    call_at("owner.testnet", CLOSES_AT + 2, NearToken::from_yoctonear(0));
+    contract.withdraw_bounty();
+    assert_eq!(transfers(), [(account("owner.testnet"), near(5))]);
+}
+
+#[test]
+#[should_panic(expected = "the challenge is open until its deadline")]
+fn an_open_vault_cannot_be_withdrawn_before_the_deadline() {
+    let mut contract = open_vault_challenge(5);
+    call_with_gas("owner.testnet", CLOSES_AT - 1, 50);
+    contract.withdraw_vault();
+}
+
+#[test]
+#[should_panic(expected = "evaluations submitted before the deadline are still pending")]
+fn the_vault_waits_for_pending_evaluations() {
+    let mut contract = open_vault_challenge(5);
+    submit_at(&mut contract, "contributor.testnet", CLOSES_AT - 1);
+    call_with_gas("owner.testnet", CLOSES_AT, 50);
+    contract.withdraw_vault();
+}
+
+#[test]
+#[should_panic(expected = "only the challenge owner may do this")]
+fn only_the_owner_withdraws_the_vault() {
+    let mut contract = open_vault_challenge(5);
+    call_with_gas("contributor.testnet", CLOSES_AT, 50);
+    contract.withdraw_vault();
+}
+
+#[test]
+#[should_panic(expected = "the challenge is closed")]
+fn a_won_vault_cannot_be_withdrawn() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    call_with_gas("owner.testnet", CLOSES_AT, 50);
+    contract.withdraw_vault();
+}
+
+#[test]
+fn the_owner_may_take_back_a_draft_vault_and_escrow_another() {
+    let mut contract = vault_challenge();
+    assert!(!transfer_in(&mut contract, BEARER, "owner.testnet", VAULT));
+    call_with_gas("owner.testnet", NOW, 50);
+    contract.withdraw_vault();
+    assert_eq!(vault_transfers()[0].0, "owner.testnet");
+    assert_eq!(contract.get_challenge().status, ChallengeStatus::Draft);
+    vault_sent(
+        &mut contract,
+        NOW + 1,
+        PromiseResult::Successful(Vec::new()),
+    );
+    assert_eq!(contract.get_challenge().vault, None);
+    assert!(!transfer_in(&mut contract, BEARER, "owner.testnet", "47"));
+    assert_eq!(escrowed(&contract).token_id, "47");
+}
+
+#[test]
+#[should_panic(expected = "the vault is on its way back to the owner")]
+fn a_challenge_cannot_open_while_its_vault_is_going_back() {
+    let mut contract = vault_challenge();
+    assert!(!transfer_in(&mut contract, BEARER, "owner.testnet", VAULT));
+    call_with_gas("owner.testnet", NOW, 50);
+    contract.withdraw_vault();
+    call_at("owner.testnet", NOW, NearToken::from_yoctonear(0));
+    contract.open(U64(CLOSES_AT));
+}
+
+#[test]
+fn a_bounty_whose_withdrawal_failed_can_be_withdrawn_again_once_closed() {
+    let mut contract = open_challenge(5);
+    call_at("owner.testnet", CLOSES_AT, NearToken::from_yoctonear(0));
+    contract.withdraw_bounty();
+    callback_at(CLOSES_AT + 1, PromiseResult::Failed);
+    contract.on_bounty_withdrawn(near(5));
+    call_at("owner.testnet", CLOSES_AT + 2, NearToken::from_yoctonear(0));
+    contract.withdraw_bounty();
+    assert_eq!(transfers(), [(account("owner.testnet"), near(5))]);
+}
+
+/// Bearer lets the holder of a vault open it, and an opened vault can request withdrawal
+/// signatures. While this contract holds a vault it is that holder, so it must never ask.
+#[test]
+fn the_contract_never_asks_bearer_to_open_a_vault_or_withdraw() {
+    let source = include_str!("lib.rs");
+    for method in [
+        "\"break_seal\"",
+        "\"withdraw_btc\"",
+        "\"withdraw_evm\"",
+        "\"withdraw_sol\"",
+    ] {
+        assert!(!source.contains(method), "lib.rs calls {method}");
+    }
+    assert_eq!(source.matches("\"nft_transfer\"").count(), 1);
 }

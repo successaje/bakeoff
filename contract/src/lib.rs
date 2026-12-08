@@ -20,6 +20,18 @@
 //! most 10%, paid to a named account when the bounty is awarded. It is fixed
 //! at deployment, so builders see it before they submit, and nothing is taken
 //! when nobody wins.
+//!
+//! A challenge deployed with a Bearer contract can also offer a sealed Bearer
+//! vault as a prize, beside the NEAR bounty or instead of it. Bearer
+//! (bearervault.xyz) is a separate project by the same author: a vault is an
+//! NEP-171 token whose contract controls Bitcoin, Base and Solana addresses
+//! through Chain Signatures, and it changes hands only while sealed. The owner
+//! escrows one vault with `nft_transfer_call` while the challenge is a draft;
+//! the winner receives it, and if nobody wins, it goes back to the owner. This
+//! contract only ever calls `nft_transfer` on a vault, never `break_seal` or a
+//! withdrawal, so the vault it hands on is still sealed, with no withdrawal
+//! signature requested. It cannot read what the vault holds on other chains;
+//! it fixes which vault is the prize and keeps it sealed.
 
 use near_sdk::json_types::{U128, U64};
 use near_sdk::serde::Deserialize;
@@ -65,7 +77,7 @@ const MAX_VERDICT_BYTES: usize = 1024;
 /// `advance_award` continues from where a call stopped.
 const AWARD_CHECKS_PER_CALL: u32 = 50;
 const EVENT_STANDARD: &str = "bakeoff";
-const EVENT_VERSION: &str = "1.3.0";
+const EVENT_VERSION: &str = "1.4.0";
 
 /// The largest service fee a challenge can be deployed with: 10% of the bounty.
 const MAX_SERVICE_FEE_BPS: u16 = 1_000;
@@ -82,6 +94,14 @@ const INTENTS_CALLBACK_GAS: Gas = Gas::from_tgas(15);
 const UNWRAP_CALLBACK_GAS: Gas = Gas::from_tgas(20);
 /// What `claim_award` needs to send a reward into NEAR Intents: the wrap, the deposit and the callback.
 const MIN_INTENTS_CLAIM_GAS: Gas = Gas::from_tgas(160);
+
+/// Bearer's `nft_transfer`: it checks the seal, moves the token and records the new holder.
+const VAULT_TRANSFER_GAS: Gas = Gas::from_tgas(20);
+const VAULT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
+/// What sending a vault needs from the call that sends it: the transfer and its callback, and 20
+/// Tgas for the receipts' fees and the rest of the call. A verdict's callback with less left
+/// leaves the vault owed to the winner, and anyone sends it with `claim_vault`.
+const VAULT_SEND_GAS: Gas = Gas::from_tgas(50);
 
 /// The contracts a reward goes through to reach a winner's NEAR Intents balance: the wNEAR token,
 /// since the Intents verifier takes NEP-141 tokens rather than NEAR, and the verifier. Set only
@@ -210,6 +230,25 @@ pub struct Award {
     pub service_fee_sent: bool,
 }
 
+/// A sealed Bearer vault escrowed as the challenge's prize. The vault's coins live on other
+/// chains, at addresses its Bearer contract controls; this contract holds the token, which while
+/// sealed can't request a withdrawal signature, so what the vault holds can only grow.
+#[near(serializers = [borsh, json])]
+#[derive(Clone, Debug, PartialEq)]
+pub struct VaultPrize {
+    /// The vault's token id on the challenge's Bearer contract.
+    pub token_id: String,
+    /// Nanoseconds since the Unix epoch.
+    pub escrowed_at: U64,
+    /// Who it is going to: the winner once the challenge is awarded, or the owner once they
+    /// withdraw it. None while it is the challenge's prize.
+    pub to: Option<AccountId>,
+    /// A transfer to `to` has been sent and its outcome is not known yet.
+    pub in_flight: bool,
+    /// Bearer confirmed the transfer: `to` holds the vault and this contract no longer does.
+    pub delivered: bool,
+}
+
 #[near(serializers = [json])]
 pub struct ChallengeView {
     pub owner: AccountId,
@@ -235,6 +274,10 @@ pub struct ChallengeView {
     pub intents: Option<IntentsRoute>,
     /// The share of an awarded bounty that goes to the board's operator, if any.
     pub service_fee: Option<ServiceFee>,
+    /// The Bearer contract this challenge accepts a vault prize from, if any.
+    pub bearer: Option<AccountId>,
+    /// The vault prize, once the owner escrows one.
+    pub vault: Option<VaultPrize>,
 }
 
 #[near(serializers = [json])]
@@ -276,6 +319,8 @@ pub struct Contract {
     next_award_check: u32,
     intents: Option<IntentsRoute>,
     service_fee: Option<ServiceFee>,
+    bearer: Option<AccountId>,
+    vault: Option<VaultPrize>,
 }
 
 #[near]
@@ -284,7 +329,8 @@ impl Contract {
     #[allow(clippy::too_many_arguments)]
     /// `owner` is explicit because deploy-and-initialise transactions are
     /// signed by the contract account itself, so the caller is not the sponsor.
-    /// `service_fee` is fixed here and never changes.
+    /// `service_fee` is fixed here and never changes, and so is `bearer`, the
+    /// one Bearer contract a vault prize may come from.
     pub fn new(
         owner: AccountId,
         outlayer: AccountId,
@@ -294,6 +340,7 @@ impl Contract {
         test_set_sha256: String,
         intents: Option<IntentsRoute>,
         service_fee: Option<ServiceFee>,
+        bearer: Option<AccountId>,
     ) -> Self {
         assert_sha256_hex(&evaluator.sha256, "evaluator.sha256");
         assert_sha256_hex(&test_set_sha256, "test_set_sha256");
@@ -307,6 +354,10 @@ impl Contract {
                 "the service fee must go to another account"
             );
         }
+        require!(
+            bearer.as_ref() != Some(&env::current_account_id()),
+            "the Bearer contract must be another account"
+        );
         Self {
             owner,
             status: ChallengeStatus::Draft,
@@ -324,6 +375,8 @@ impl Contract {
             next_award_check: 0,
             intents,
             service_fee,
+            bearer,
+            vault: None,
         }
     }
 
@@ -629,26 +682,7 @@ impl Contract {
     /// evaluation still waiting for its verdict.
     pub fn withdraw_bounty(&mut self) {
         self.assert_owner();
-        match self.status {
-            ChallengeStatus::Draft => {}
-            ChallengeStatus::Open => {
-                require!(
-                    self.deadline_passed(),
-                    "the challenge is open until its deadline"
-                );
-                require!(
-                    self.pending == 0,
-                    "evaluations submitted before the deadline are still pending"
-                );
-                require!(
-                    self.next_award_check == self.evaluations.len(),
-                    "some settled evaluations are not yet checked for the award: call advance_award first"
-                );
-                self.status = ChallengeStatus::Closed;
-                emit("challenge_closed", json!({}));
-            }
-            _ => env::panic_str("the challenge is closed"),
-        }
+        self.close_unwon();
         let amount = self.bounty;
         require!(!amount.is_zero(), "there is no bounty to withdraw");
         self.bounty = NearToken::from_yoctonear(0);
@@ -672,6 +706,114 @@ impl Contract {
         }
     }
 
+    /// NEP-171's transfer hook, and the way an owner escrows a vault prize: they call
+    /// `nft_transfer_call` on the challenge's Bearer contract with this challenge as the receiver,
+    /// and Bearer calls this after moving the vault here. Returns `false` to keep the vault, and
+    /// `true` to have the token handed back, which it is unless it comes from the challenge's
+    /// Bearer contract, from the owner, while the challenge is a draft with no vault yet. Bearer
+    /// moves only sealed vaults, so a vault kept here is sealed when it arrives.
+    pub fn nft_on_transfer(
+        &mut self,
+        sender_id: AccountId,
+        previous_owner_id: AccountId,
+        token_id: String,
+        msg: String,
+    ) -> bool {
+        let _ = msg;
+        let contract = env::predecessor_account_id();
+        let refusal = if self.bearer.as_ref() != Some(&contract) {
+            Some("this challenge takes vaults only from its Bearer contract")
+        } else if sender_id != self.owner || previous_owner_id != self.owner {
+            Some("only the challenge owner can escrow a vault")
+        } else if self.status != ChallengeStatus::Draft {
+            Some("a vault can only be escrowed before the challenge opens")
+        } else if self.vault.is_some() {
+            Some("this challenge already has a vault")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            // Nothing changes, so this is a log line rather than an event.
+            env::log_str(&format!(
+                "returned token {token_id} of {contract} from {sender_id}: {reason}"
+            ));
+            return true;
+        }
+        self.vault = Some(VaultPrize {
+            token_id: token_id.clone(),
+            escrowed_at: U64(env::block_timestamp()),
+            to: None,
+            in_flight: false,
+            delivered: false,
+        });
+        emit(
+            "vault_escrowed",
+            json!({ "contract": contract, "token_id": token_id, "owner": self.owner }),
+        );
+        false
+    }
+
+    /// Returns the vault to the owner, on the same terms as the bounty: at any time while the
+    /// challenge is a draft, or once the deadline has passed with no winner. Attach 50 Tgas.
+    pub fn withdraw_vault(&mut self) {
+        self.assert_owner();
+        require!(
+            env::prepaid_gas() >= VAULT_SEND_GAS,
+            "attach at least 50 Tgas to send the vault"
+        );
+        self.close_unwon();
+        let owner = self.owner.clone();
+        let vault = self.vault.as_mut().expect("there is no vault to withdraw");
+        require!(vault.to.is_none(), "the vault has already been withdrawn");
+        vault.to = Some(owner);
+        emit("vault_withdrawn", json!({ "token_id": vault.token_id }));
+        self.send_vault();
+    }
+
+    /// Sends the vault to the account it is owed to: the winner, when the verdict that won it had
+    /// too little gas left to send it or its transfer failed, or the owner, when a withdrawal
+    /// failed. Anyone may call it; the vault only ever goes to that account. Attach 50 Tgas.
+    pub fn claim_vault(&mut self) {
+        let vault = self.vault.as_ref().expect("this challenge has no vault");
+        require!(
+            vault.to.is_some(),
+            "the vault is still the challenge's prize"
+        );
+        require!(!vault.delivered, "the vault has been delivered");
+        require!(!vault.in_flight, "the vault is already on its way");
+        require!(
+            env::prepaid_gas() >= VAULT_SEND_GAS,
+            "attach at least 50 Tgas to send the vault"
+        );
+        self.send_vault();
+    }
+
+    /// Records whether Bearer moved the vault. A transfer that failed leaves the vault owed to the
+    /// same account, for `claim_vault` to send again.
+    #[private]
+    pub fn on_vault_sent(&mut self) {
+        let sent = matches!(
+            env::promise_result_checked(0, 64),
+            Ok(_) | Err(PromiseError::TooLong(_))
+        );
+        let draft = self.status == ChallengeStatus::Draft;
+        let vault = self.vault.as_mut().expect("this challenge has no vault");
+        vault.in_flight = false;
+        vault.delivered = sent;
+        emit(
+            if sent {
+                "vault_delivered"
+            } else {
+                "vault_delivery_failed"
+            },
+            json!({ "token_id": vault.token_id, "to": vault.to }),
+        );
+        // A vault the owner took back before opening leaves room for another.
+        if sent && draft {
+            self.vault = None;
+        }
+    }
+
     /// Freezes the challenge's commitments and admits submissions from anyone
     /// until `closes_at`, in nanoseconds since the Unix epoch.
     pub fn open(&mut self, closes_at: U64) {
@@ -684,14 +826,24 @@ impl Contract {
             closes_at.0 > env::block_timestamp(),
             "closes_at must be in the future"
         );
+        require!(
+            self.vault.as_ref().is_none_or(|vault| vault.to.is_none()),
+            "the vault is on its way back to the owner"
+        );
         self.status = ChallengeStatus::Open;
         self.closes_at = Some(closes_at);
+        // From here the vault, like the rules, can't change: no other can be escrowed and this
+        // one leaves only for the winner, or for the owner after a deadline nobody met.
         emit(
             "challenge_opened",
             json!({
                 "rules_sha256": self.rules_sha256,
                 "closes_at": closes_at,
                 "bounty": self.bounty,
+                "vault": self.vault.as_ref().map(|vault| json!({
+                    "contract": self.bearer,
+                    "token_id": vault.token_id,
+                })),
             }),
         );
     }
@@ -749,6 +901,8 @@ impl Contract {
             next_award_check: self.next_award_check,
             intents: self.intents.clone(),
             service_fee: self.service_fee.clone(),
+            bearer: self.bearer.clone(),
+            vault: self.vault.clone(),
         }
     }
 
@@ -819,9 +973,13 @@ impl Contract {
             service_fee,
             service_fee_sent: false,
         };
+        let vault = self.vault.as_mut().map(|vault| {
+            vault.to = Some(award.winner.clone());
+            vault.token_id.clone()
+        });
         emit(
             "bounty_awarded",
-            json!({ "id": id, "winner": award.winner, "amount": award.amount, "payout": payout, "service_fee": service_fee }),
+            json!({ "id": id, "winner": award.winner, "amount": award.amount, "payout": payout, "service_fee": service_fee, "vault": vault }),
         );
         self.award = Some(award);
         self.bounty = NearToken::from_yoctonear(0);
@@ -832,6 +990,71 @@ impl Contract {
         // sent by `claim_award`, which anyone may call; a NEAR payment goes now.
         if payout == Payout::Near {
             self.pay_award();
+        }
+        // The vault goes now if this call has the gas left. A verdict's callback gets 30 Tgas
+        // plus the share of its submission's gas OutLayer did not take, so it usually does;
+        // otherwise the vault stays owed to the winner and anyone sends it with `claim_vault`.
+        if vault.is_some() && env::prepaid_gas().saturating_sub(env::used_gas()) >= VAULT_SEND_GAS {
+            self.send_vault();
+        }
+    }
+
+    /// Hands the vault to the account it is owed to with Bearer's `nft_transfer`, the only call
+    /// this contract makes to its Bearer contract. `in_flight` is set before the transfer lands so
+    /// a second call cannot send it twice; the callback clears it, and records whether it arrived.
+    fn send_vault(&mut self) {
+        let bearer = self
+            .bearer
+            .clone()
+            .expect("a vault is only held with a Bearer contract");
+        let vault = self.vault.as_mut().expect("this challenge has no vault");
+        let to = vault.to.clone().expect("the vault is owed to nobody");
+        vault.in_flight = true;
+        let memo = if self.status == ChallengeStatus::Awarded {
+            "Bakeoff prize"
+        } else {
+            "Bakeoff prize returned to the challenge owner"
+        };
+        Promise::new(bearer)
+            .function_call(
+                "nft_transfer",
+                json!({ "receiver_id": to, "token_id": vault.token_id, "memo": memo })
+                    .to_string()
+                    .into_bytes(),
+                ONE_YOCTO,
+                VAULT_TRANSFER_GAS,
+            )
+            .then(
+                Self::ext(env::current_account_id())
+                    .with_static_gas(VAULT_CALLBACK_GAS)
+                    .on_vault_sent(),
+            )
+            .detach();
+    }
+
+    /// What an owner taking back an unwon challenge's prizes needs: any time in draft, or once
+    /// the deadline has passed with no winner, no pending evaluation and every result checked for
+    /// the award. The first withdrawal after the deadline closes the challenge.
+    fn close_unwon(&mut self) {
+        match self.status {
+            ChallengeStatus::Draft | ChallengeStatus::Closed => {}
+            ChallengeStatus::Open => {
+                require!(
+                    self.deadline_passed(),
+                    "the challenge is open until its deadline"
+                );
+                require!(
+                    self.pending == 0,
+                    "evaluations submitted before the deadline are still pending"
+                );
+                require!(
+                    self.next_award_check == self.evaluations.len(),
+                    "some settled evaluations are not yet checked for the award: call advance_award first"
+                );
+                self.status = ChallengeStatus::Closed;
+                emit("challenge_closed", json!({}));
+            }
+            ChallengeStatus::Awarded => env::panic_str("the challenge is closed"),
         }
     }
 
