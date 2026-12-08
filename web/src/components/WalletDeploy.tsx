@@ -11,14 +11,18 @@ import { CONTRACT, deploymentRecord, deploySharedTransaction, deployTransaction,
 import { formatNear, type Network } from "../lib/near.ts";
 import { useSession } from "../lib/session.tsx";
 import { suffix, TEST_SET_PATH } from "../lib/setup.ts";
+import { BEARER_CONTRACT } from "../lib/bearer.ts";
 import { Check, Download, Lock, Wallet } from "./Icons.tsx";
 import { ActionButton, CodeBlock } from "./ui.tsx";
+import { EscrowVault } from "./VaultPrize.tsx";
 
 interface Props {
   network: Network;
   owner: string;
   challenge: string;
   rulesJson: string;
+  /** The vault prize the owner means to escrow once it is deployed, by number; empty for none. */
+  vault?: string;
   /** True when the form has nothing left to fix. */
   ready: boolean;
   onOwner: (account: string) => void;
@@ -27,7 +31,7 @@ interface Props {
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
-export function WalletDeploy({ network, owner, challenge, rulesJson, ready, onOwner, onDownload }: Props) {
+export function WalletDeploy({ network, owner, challenge, rulesJson, vault = "", ready, onOwner, onDownload }: Props) {
   const session = useSession();
   const [hash, setHash] = useState("");
   const [hashSource, setHashSource] = useState<string | null>(null);
@@ -81,6 +85,7 @@ export function WalletDeploy({ network, owner, challenge, rulesJson, ready, onOw
   };
 
   if (deployed) {
+    const bearer = BEARER_CONTRACT[network];
     const record = deploymentRecord(deployed.input, { rules: "rules.json", testSet: TEST_SET_PATH });
     return (
       <div className="deploy-done">
@@ -88,7 +93,10 @@ export function WalletDeploy({ network, owner, challenge, rulesJson, ready, onOw
         <ol className="setup-next">
           <li><span className="mono">1</span><div><strong>Save the deployment record</strong><p className="small text-2">Save it as <span className="mono">.deploy/{network}.env</span> in your clone of the repository, so the scripts know this challenge.</p><button type="button" className="btn btn-sm" onClick={() => onDownload(`${network}.env`, record)}><Download /> {network}.env</button></div></li>
           <li><span className="mono">2</span><div><strong>Seal the test cases and your key</strong><p className="small text-2">With <span className="mono">{TEST_SET_PATH}</span> and your NEAR AI Cloud key in <span className="mono">.env</span>, on your machine:</p><CodeBlock code={`NETWORK=${network} scripts/near/store-secrets.sh`} /></div></li>
-          <li><span className="mono">3</span><div><strong>Fund and open it</strong><p className="small text-2">On <Link to={`/challenges/${challenge}`}>its page</Link>, in Manage. There is nothing to lock: it already is.</p></div></li>
+          {bearer && vault && (
+            <li><span className="mono">3</span><div><strong>Escrow your vault prize</strong><p className="small text-2">Before you open the challenge. Your wallet sends the vault to {challenge}, which holds it sealed for the winner.</p><EscrowVault challenge={challenge} network={network} bearer={bearer} owner={owner} initial={vault} onEscrowed={() => undefined} /></div></li>
+          )}
+          <li><span className="mono">{bearer && vault ? 4 : 3}</span><div><strong>Fund and open it</strong><p className="small text-2">On <Link to={`/challenges/${challenge}`}>its page</Link>, in Manage. There is nothing to lock: it already is.</p></div></li>
         </ol>
       </div>
     );
@@ -120,7 +128,7 @@ export function WalletDeploy({ network, owner, challenge, rulesJson, ready, onOw
 
       <p className="small text-2 deploy-terms"><Lock /> The account gets no keys, so it is locked from the start: nobody, you included, can change or delete it, and the {formatNear(deposit)} it stores stays with it. {shared
         ? <>It runs the shared Bakeoff contract published on {network}, referenced by its code hash ({shared.slice(0, 8)}…), so it stores only its own state.</>
-        : <>A wallet that opens in a new page may refuse a 211 KB contract; browser-extension wallets take it.</>}</p>
+        : <>A wallet that opens in a new page may refuse a 224 KB contract; browser-extension wallets take it.</>}</p>
       {network === "mainnet" && (
         <label className="setup-check deploy-consent">
           <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />

@@ -29,6 +29,20 @@ export interface Award {
 }
 
 export type ChallengeStatus = "Draft" | "Open" | "Awarded" | "Closed";
+
+/**
+ * A sealed Bearer vault the challenge holds as a prize (Bearer is a separate project by Bakeoff's
+ * author). Absent on challenges deployed before vault prizes, null where none is escrowed.
+ */
+export interface VaultPrize {
+  token_id: string;
+  /** Nanoseconds since the Unix epoch. */
+  escrowed_at: string;
+  /** The winner once awarded, or the owner once withdrawn; null while it is the prize. */
+  to: string | null;
+  in_flight: boolean;
+  delivered: boolean;
+}
 export type EvaluationStatus = "Pending" | "Passed" | "Failed" | "Rejected";
 
 /** `get_challenge` as the contract returns it. */
@@ -51,6 +65,9 @@ export interface ChallengeView {
   intents?: { wrap: string; verifier: string } | null;
   /** A share of a won bounty, in basis points, paid to `account`; absent or null where there is none. */
   service_fee?: { account: string; bps: number } | null;
+  /** The Bearer contract a vault prize may come from; absent or null where the challenge takes none. */
+  bearer?: string | null;
+  vault?: VaultPrize | null;
 }
 
 /** One entry of `get_evaluations` as the contract returns it. */
@@ -77,39 +94,47 @@ export class NearRpc {
     this.fetchImpl = fetchImpl;
   }
 
-  async view<T>(accountId: string, method: string, args: object = {}): Promise<T> {
+  private async query<R>(what: string, params: object): Promise<R> {
     const response = await this.fetchImpl(this.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: "bakeoff-mcp",
-        method: "query",
-        params: {
-          request_type: "call_function",
-          finality: "final",
-          account_id: accountId,
-          method_name: method,
-          args_base64: Buffer.from(JSON.stringify(args)).toString("base64"),
-        },
-      }),
+      body: JSON.stringify({ jsonrpc: "2.0", id: "bakeoff-mcp", method: "query", params: { finality: "final", ...params } }),
       signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) {
-      throw new Error(`NEAR RPC answered ${response.status} for ${accountId}.${method}`);
+      throw new Error(`NEAR RPC answered ${response.status} for ${what}`);
     }
     const body = (await response.json()) as {
       error?: { message?: string; data?: unknown; cause?: { name?: string } };
-      result?: { result?: number[]; error?: string };
+      result?: R & { error?: string };
     };
     if (body.error) {
       const detail = body.error.cause?.name ?? JSON.stringify(body.error.data ?? body.error.message);
-      throw new Error(`${accountId}.${method} failed: ${detail}`);
+      throw new Error(`${what} failed: ${detail}`);
     }
     if (body.result?.error) {
-      throw new Error(`${accountId}.${method} failed: ${body.result.error}`);
+      throw new Error(`${what} failed: ${body.result.error}`);
     }
-    return JSON.parse(Buffer.from(body.result?.result ?? []).toString("utf8")) as T;
+    return body.result as R;
+  }
+
+  async view<T>(accountId: string, method: string, args: object = {}): Promise<T> {
+    const result = await this.query<{ result?: number[] }>(`${accountId}.${method}`, {
+      request_type: "call_function",
+      account_id: accountId,
+      method_name: method,
+      args_base64: Buffer.from(JSON.stringify(args)).toString("base64"),
+    });
+    return JSON.parse(Buffer.from(result.result ?? []).toString("utf8")) as T;
+  }
+
+  /** The account's code hash, or the hash of the shared global contract it uses. */
+  async codeHash(accountId: string): Promise<string> {
+    const account = await this.query<{ code_hash: string; global_contract_hash?: string | null }>(accountId, {
+      request_type: "view_account",
+      account_id: accountId,
+    });
+    return account.global_contract_hash || account.code_hash;
   }
 
   getChallenge(id: string): Promise<ChallengeView> {

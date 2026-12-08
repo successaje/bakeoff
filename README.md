@@ -125,7 +125,7 @@ Challenges deployed before this rule, including the mainnet round below, award t
 - A submission made before the deadline can still win after it. OutLayer answers within the yield window, about two minutes, and the refund waits until it does.
 - The owner's own submissions, in draft or open, are trial runs. Their verdicts are recorded but never win the bounty.
 - A challenge may take a service fee from the bounty when someone wins it ([How it would pay for itself](#how-it-would-pay-for-itself)).
-- Every change of state emits a NEP-297 event (standard `bakeoff`, version 1.3.0): `bounty_funded`, `challenge_opened`, `evaluation_requested`, `evaluation_settled`, `bounty_awarded`, `award_paid`, `award_payment_failed`, `service_fee_paid`, `service_fee_payment_failed`, `challenge_closed`, `bounty_withdrawn`. Since 1.2.0, `evaluation_requested` and `bounty_awarded` carry the `payout`, and the payment events carry `"to": "intents"` for a deposit into NEAR Intents. Since 1.3.0, `bounty_awarded` carries the `service_fee` taken.
+- Every change of state emits a NEP-297 event (standard `bakeoff`, version 1.4.0): `bounty_funded`, `challenge_opened`, `evaluation_requested`, `evaluation_settled`, `bounty_awarded`, `award_paid`, `award_payment_failed`, `service_fee_paid`, `service_fee_payment_failed`, `challenge_closed`, `bounty_withdrawn`. Since 1.2.0, `evaluation_requested` and `bounty_awarded` carry the `payout`, and the payment events carry `"to": "intents"` for a deposit into NEAR Intents. Since 1.3.0, `bounty_awarded` carries the `service_fee` taken. Since 1.4.0, a challenge can also hold a [vault prize](#a-sealed-bearer-vault-as-a-prize), with its own events.
 
 ### Paid into NEAR Intents
 
@@ -139,6 +139,39 @@ A winner can take the bounty as wNEAR in their [NEAR Intents](https://docs.near-
 The challenge view's `award` shows each part: `to_intents` deposited, `fee` spent on registration, `wrapped` held for the winner, and `payout`, which is `"Near"` again after a refusal. NEAR Intents has no testnet, so the unit tests cover every state of the payment and two sandbox tests run it against mocks of `wrap.near` and `intents.near` ([`tools/mock-wnear`](tools/mock-wnear/src/lib.rs), [`tools/mock-intents`](tools/mock-intents/src/lib.rs)): one winner is paid into Intents; for the other the verifier refuses, the wNEAR comes back, and the next claim pays it as NEAR. It has not yet run against `intents.near` on mainnet.
 
 Two limits: if someone else has already registered the contract with `wrap.near`, the token refunds the 0.00125 NEAR to the contract and it stays there; and contracts deployed before this change take no `payout`, so their winners are paid in NEAR.
+
+## A sealed Bearer vault as a prize
+
+*Added on 2026-12-08, after the hackathon submission. Testnet only so far.*
+
+A challenge can also offer a sealed [Bearer](https://bearervault.xyz) vault, beside the NEAR bounty or instead of it. Bearer is a separate project by Bakeoff's author, also submitted to NEAR HACKATHON ([disclosure](#hackathon-disclosure)). This is an integration between two projects by the same person, not a customer: Bakeoff uses only what any integrator can, Bearer's locked contract, its published SDK and its draft standard ([SPEC](https://github.com/successaje/bearer/blob/main/docs/SPEC.md)).
+
+A Bearer vault is an NEP-171 token whose contract controls the vault's own Bitcoin, Base and Solana addresses through NEAR Chain Signatures. It changes hands only while sealed, and no withdrawal signature can be requested until its holder opens it, which can't be undone. A winner who receives a sealed vault with 0 signatures requested knows that nobody who held it before can take anything out.
+
+| Step | Who | Call | Allowed |
+|---|---|---|---|
+| Escrow | owner | `nft_transfer_call` on the Bearer contract, with the challenge as `receiver_id` and 1 yoctoNEAR | while a draft; one vault, from the Bearer contract the challenge was deployed with |
+| Open | owner | `open(closes_at)` | `challenge_opened` records the vault; from then no other is accepted and this one can't be taken back |
+| Win | contract | the result callback that awards the bounty | `nft_transfer` to the winner, in that callback when 50 Tgas are left |
+| Send a vault that is owed | anyone | `claim_vault()`, with 50 Tgas | after a transfer failed, or a callback had too little gas; it goes only to the winner, or to the owner who withdrew it |
+| Take it back | owner | `withdraw_vault()`, with 50 Tgas | any time in draft; after the deadline with no winner, on the same terms as `withdraw_bounty` |
+
+- **What the contract guarantees.** Which vault is the prize: one token on the one Bearer contract fixed at `new`, unchangeable once the challenge opens. And that it stays sealed: the contract's only call to Bearer is `nft_transfer`, never `break_seal` or a withdrawal, and Bearer moves only sealed vaults, so a vault that reaches the challenge through `nft_transfer_call` was sealed when it arrived and still is when it leaves.
+- **What it can't.** A NEAR contract can't read Bitcoin or Base balances. What the vault holds is read off-chain: the board shows it with Bearer's SDK (`checkSeal`), the vault's live badge and a link to its page on bearervault.xyz. While the vault is sealed nothing can leave its addresses, so what it holds can only grow.
+- **What can go wrong.** A vault sent with a plain `nft_transfer` reaches the challenge without telling the contract, and nothing can send it back, since the challenge account has no keys. The board and the commands it writes use only `nft_transfer_call`. A transfer Bearer refuses, or one the callback had no gas for, leaves the vault owed in `vault.to`, and `claim_vault()` sends it.
+- **Events.** `vault_escrowed`, `vault_withdrawn`, `vault_delivered` and `vault_delivery_failed`; `challenge_opened` and `bounty_awarded` carry the `vault`. A token the contract refuses is handed back with a log line, not an event, since nothing changed.
+- **Where.** Testnet challenges deployed from this version take vaults from `bearer.testnet`, which is locked (`BEARER` in [`scripts/near/deploy.sh`](scripts/near/deploy.sh), `BEARER_CONTRACT` in [`web/src/lib/bearer.ts`](web/src/lib/bearer.ts)). Mainnet challenges take none: Bearer's mainnet contract, `bearervault.near`, has proven only Base so far and doesn't support Bitcoin. Challenges deployed before this version are locked and can't take a vault; one sent to them with `nft_transfer_call` is handed back.
+
+| Attempt | What stops it | Test |
+|---|---|---|
+| As the owner, swap the vault for an emptier one, or take it back, once builders compete | Opening freezes it: no other vault is accepted, and this one leaves only for the winner, or after a deadline nobody met | `a_vault_after_opening_is_handed_back`, `an_open_vault_cannot_be_withdrawn_before_the_deadline`; sandbox `a_vault_sent_after_opening_is_handed_back` |
+| Pass off another NFT, or someone else's vault, as the prize | Only the Bearer contract named at `new`, and only from the owner | sandbox `a_token_from_another_nft_contract_is_handed_back`, `a_vault_from_anyone_but_the_owner_is_handed_back` |
+| Empty the vault before the winner gets it | No withdrawal can be requested for a sealed vault, and the contract never opens one | `the_contract_never_asks_bearer_to_open_a_vault_or_withdraw`; sandbox `a_vault_prize_reaches_the_winner_still_sealed` |
+| Lose the vault when its transfer fails | The vault stays owed to the same account until Bearer confirms a transfer | `a_failed_vault_transfer_stays_owed_to_the_winner`; sandbox `a_vault_transfer_that_fails_stays_owed_and_is_sent_again` |
+
+The sandbox tests run against Bearer's locked build, the wasm on `bearer.testnet` (code hash `PEsHBVDKpZ3fdpmfsJekrt52amLARnwRLWNXLQDVq1S`), with Bearer's stand-in for the MPC signer; [`scripts/fetch-bearer.sh`](scripts/fetch-bearer.sh) fetches both from Bearer's repository at a pinned commit and checks them by SHA-256. In them, the winner holds the vault sealed with 0 signatures requested, and its custody reads owner, challenge, winner; an unwon vault returns to the owner, sealed. Bearer's `nft_transfer` burns 3 Tgas of the 20 the contract attaches, and even a submission sent with the 220 Tgas minimum leaves its callback the gas to send the vault ([integration notes](docs/integration-notes.md#bearer-vaults-as-prizes-2026-12-08)).
+
+On testnet, on 2026-12-08, a challenge deployed from this build with `bearer.testnet` ran the whole flow, **with a mock OutLayer in place of a sealed run**: the verdict was the real evaluator's, produced locally, and the mock delivered it. Bob, a Bearer test account, minted vault No. 0061 and escrowed it, a second vault sent after opening was handed back, and the winner's verdict paid 0.1 NEAR and sent the vault in one callback. Bearer then reported the vault held by the winner, sealed, with 0 signatures requested, and custody owner, challenge, winner; the challenge has no access keys. The vault was empty, so the run shows custody and the seal, not contents. Every transaction is in the [integration notes](docs/integration-notes.md#on-testnet-with-a-mock-outlayer-2026-12-08).
 
 ## How would you cheat it?
 
@@ -166,7 +199,7 @@ Each attempt below is refused by the contract or the evaluator, and a test shows
 | `contract/` | NEAR challenge contract (near-sdk 5) |
 | `registry/` | NEAR listing registry: owners list their challenges on the board themselves, without a pull request ([README](registry/README.md)) |
 | `tools/` | Mock OpenAI-compatible model API, mock OutLayer, wNEAR and NEAR Intents contracts, request builder, JSON-RPC view and access-key helpers |
-| `integration-tests/` | Sandbox end-to-end tests of the contract |
+| `integration-tests/` | Sandbox end-to-end tests of the contract, including vault prizes against Bearer's locked build |
 | `web/` | Static web board: challenges told as problem, goal and results; a page for every result with its config and how to try it; in-browser checks of the commitments; the owner's funding from a NEAR wallet or any chain through 1Click |
 | `mcp/` | MCP server that lets AI agents find challenges, score candidates on the practice set with the pinned evaluator, and submit them for the bounty |
 | `examples/rules/` | Challenge rules for local runs and for NEAR AI Cloud |
@@ -264,12 +297,12 @@ The setup form at [`/#/challenges/new`](https://bakeoff-near.vercel.app/#/challe
 
 - **Locked from the start.** No access key is added, so nobody, the owner included, can change the code or sign as the account; there is nothing to lock later. The owner's calls (fund, open, withdraw) come from the owner's own account, and payouts come from the contract.
 - **All or nothing.** NEAR applies a transaction's actions together, so if `new` rejects its arguments, no account is created and the deposit returns.
-- **About 2.2 NEAR.** It sends what the account stores: the contract, the rules and a small allowance. A locked account can never be deleted, so that storage stays with it.
-- **The pinned contract.** The board serves the reproducible build of commit `582f428` and refuses to deploy anything whose code hash differs (`FsqcVHi6…`). A challenge deployed from it names that commit, so `scripts/near/verify-contract.sh` can check it ([Checking what a challenge runs](#checking-what-a-challenge-runs)).
+- **About 2.3 NEAR.** It sends what the account stores: the contract, the rules and a small allowance. A locked account can never be deleted, so that storage stays with it.
+- **The pinned contract.** The board serves the reproducible build of commit `13f94a6`, which adds [vault prizes](#a-sealed-bearer-vault-as-a-prize), and refuses to deploy anything whose code hash differs (`Aw6kphCw…`). Challenges deployed from the board before 2026-12-08 run the build of `582f428` (`FsqcVHi6…`). A challenge deployed from it names that commit, so `scripts/near/verify-contract.sh` can check it ([Checking what a challenge runs](#checking-what-a-challenge-runs)).
 - **The test set stays local.** The form hashes the sealed test set in the browser without uploading it, the way `deploy.sh` does; the hash can also be pasted.
-- **One shared copy of the contract.** Where the contract is published once as a NEAR global contract ([NEP-591](https://github.com/near/NEPs/pull/591)), by its code hash, a new challenge references that copy instead of storing its own 211 KB: about 0.06 NEAR instead of 2.2, and a small transaction every wallet accepts. Referenced by hash, the code a challenge runs can never change, even by whoever published it. Publishing burns ten times the normal storage rate once, about 21.1 NEAR for this contract; `scripts/near/publish-shared-contract.sh` does it, and `SHARED_CONTRACT` in [`web/src/lib/deploy.ts`](web/src/lib/deploy.ts) names each network's copy. Testnet's copy, published on 2026-11-17, is the previous build, so until the current one is published the board deploys the code itself. A sandbox test ([`integration-tests/tests/shared_contract.rs`](integration-tests/tests/shared_contract.rs)) creates a challenge on the shared code and checks it works, has no keys and stores only its state.
+- **One shared copy of the contract.** Where the contract is published once as a NEAR global contract ([NEP-591](https://github.com/near/NEPs/pull/591)), by its code hash, a new challenge references that copy instead of storing its own 224 KB: about 0.06 NEAR instead of 2.3, and a small transaction every wallet accepts. Referenced by hash, the code a challenge runs can never change, even by whoever published it. Publishing burns ten times the normal storage rate once, about 21.1 NEAR for this contract; `scripts/near/publish-shared-contract.sh` does it, and `SHARED_CONTRACT` in [`web/src/lib/deploy.ts`](web/src/lib/deploy.ts) names each network's copy. Testnet's copy, published on 2026-11-17, is the previous build, so until the current one is published the board deploys the code itself. A sandbox test ([`integration-tests/tests/shared_contract.rs`](integration-tests/tests/shared_contract.rs)) creates a challenge on the shared code and checks it works, has no keys and stores only its state.
 
-Then seal the test cases and model key on your machine: save the deployment record the form hands you as `.deploy/<network>.env` and run `scripts/near/store-secrets.sh`. Fund and open the challenge from its page. Browser-extension wallets take the 211 KB contract; wallets that open in a new page may refuse it.
+Then seal the test cases and model key on your machine: save the deployment record the form hands you as `.deploy/<network>.env` and run `scripts/near/store-secrets.sh`. Fund and open the challenge from its page. Browser-extension wallets take the 224 KB contract; wallets that open in a new page may refuse it.
 
 ### From the command line
 
@@ -358,6 +391,7 @@ Verified on NEAR testnet with OutLayer and NEAR AI Cloud:
 
 Verified locally:
 - the evaluator and contract unit tests pass;
+- since 2026-12-08, in a sandbox against Bearer's locked contract, a [vault prize](#a-sealed-bearer-vault-as-a-prize) reaches the winner sealed with no signature requested, or returns to the owner, and tokens the challenge must not take are handed back;
 - the wasm evaluator produces the expected verdict for every example under wasmtime;
 - verdicts are 345–545 bytes;
 - a 16-ticket run uses 2–4 million instructions;
@@ -400,7 +434,8 @@ Built for NEAR HACKATHON. The first commit is from 2026-11-06, inside the window
 - **Libraries.** Rust: near-sdk, near-workspaces, serde, serde_json, sha2, wasi, tokio, anyhow. Board: React, React Router, Motion, NEAR Connect (`@hot-labs/near-connect`), Vite, TypeScript, the Geist and Instrument Serif fonts. MCP server: the Model Context Protocol TypeScript SDK, Zod.
 - **Tools.** near-cli-rs, the OutLayer CLI, cargo-near, wasmtime.
 - **AI tools.** Claude Code (Anthropic) was used throughout for code, tests and documentation.
-- **Other project.** The same team lead also submitted **Bearer**, an independent project. The two share no code.
+- **Other project.** The same team lead also submitted **Bearer**, an independent project. The two shared no code at submission.
+- **After the submission.** On 2026-12-08, Bakeoff added [vault prizes](#a-sealed-bearer-vault-as-a-prize): a challenge can escrow a sealed Bearer vault for its winner. It is an integration between two projects by the same author, not a customer, and it is dated wherever it is described. Bakeoff still shares no source with Bearer: the contract calls Bearer's deployed contract through NEP-171, the sandbox tests fetch Bearer's locked build, and the board reads vaults with Bearer's published SDK (`@bearervault/sdk` 0.3.1).
 
 ## License
 
