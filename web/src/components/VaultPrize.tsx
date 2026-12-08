@@ -118,7 +118,7 @@ function SendVault({ id, to, onChanged }: { id: string; to: string; onChanged: (
  * hold it, and their wallet sends it to the challenge with `nft_transfer_call`.
  */
 export function EscrowVault({ challenge, network, bearer, owner, initial = "", onEscrowed }: { challenge: string; network: Network; bearer: string; owner: string; initial?: string; onEscrowed: () => void }) {
-  const { send } = useSession();
+  const { account, send } = useSession();
   const [text, setText] = useState(initial);
   const [checked, setChecked] = useState<{ id: string; problem: string | null } | null>(null);
   const id = vaultId(text);
@@ -151,9 +151,20 @@ export function EscrowVault({ challenge, network, bearer, owner, initial = "", o
       </div>
       {checked && !checked.problem && (
         <ActionButton primary label={`Escrow vault ${vaultName(checked.id)} as a prize`} run={async () => {
+          if (account !== owner) throw new Error(`connect ${owner}'s wallet: the challenge takes a vault only from its owner`);
           await send([tx.escrowVault(bearer, challenge, checked.id)]);
+          // The transaction succeeds even when the challenge hands the vault back, so read the challenge to know.
+          const rpc = rpcFor(network);
+          for (let i = 0; i < 6; i++) {
+            const view = await rpc.getChallenge(challenge).catch(() => null);
+            if (view?.vault?.token_id === checked.id) {
+              onEscrowed();
+              return `Vault ${vaultName(checked.id)} is escrowed. It goes to the winner, or back to you if nobody wins.`;
+            }
+            await new Promise((r) => setTimeout(r, 1500));
+          }
           onEscrowed();
-          return `Vault ${vaultName(checked.id)} is escrowed. It goes to the winner, or back to you if nobody wins.`;
+          throw new Error(`the challenge has not recorded vault ${vaultName(checked.id)}; if it handed it back, it is in your account again. Check the transaction in your wallet.`);
         }} />
       )}
       <p className="muted small">Your wallet sends the vault to the challenge with <span className="mono">nft_transfer_call</span> on {bearer}, attaching 1 yoctoNEAR. The contract keeps it only from you, before the challenge opens, and only one; anything else goes straight back. Send it this way only: a vault sent with a plain transfer can't be recovered. {testnetBearer && <>Don't have one? <a href="https://bearervault.xyz" target="_blank" rel="noopener noreferrer">Make a vault on Bearer <External /></a>.</>}</p>
