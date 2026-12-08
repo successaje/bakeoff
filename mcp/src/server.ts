@@ -5,7 +5,7 @@ import type { ChallengeConfig, Config } from "./config.ts";
 import { ensureEvaluator, readMaterial, runEvaluator, sha256Hex } from "./evaluator.ts";
 import { type ChallengeView, formatNear, NearRpc, nsToIso } from "./near.ts";
 import { practiceRunRefusal } from "./registry.ts";
-import { claimAward, SUBMIT_DEPOSIT, SubmissionBudget, type SubmitDeps, submitCandidate } from "./submit.ts";
+import { claimAward, claimVault, SUBMIT_DEPOSIT, SubmissionBudget, type SubmitDeps, submitCandidate } from "./submit.ts";
 
 export interface ServerDeps extends SubmitDeps {
   fetchImpl: typeof fetch;
@@ -42,6 +42,7 @@ const HOW_TO_WIN = [
   "Score candidates on the practice set first: it uses the same evaluator build and rules as the sealed run. Sealed scores have run a few points below practice ones.",
   `Each sealed submission costs ${SUBMIT_DEPOSIT} plus gas; OutLayer refunds what the run does not use. Its config is public on-chain once sent.`,
   "Where a challenge shows pays_into_intents, a submitter may pass payout \"Intents\" to be paid as wNEAR into their NEAR Intents balance, from which it can be swapped for another token or withdrawn to another chain. The bounty then goes out when anyone calls claim_award, less 0.00125 NEAR for registering the challenge with wrap.near. Otherwise the winner is paid in NEAR with the verdict.",
+  "Where a challenge shows a vault_prize, the winner also receives that sealed Bearer vault, sent by the contract with the verdict that wins it. Bearer is a separate project by Bakeoff's author: a vault is an NEP-171 token that controls its own Bitcoin, Base and Solana addresses, and nobody can withdraw from it until its holder opens it. The contract never opens it, so it arrives sealed with no withdrawal signature ever requested. What it holds is on other chains; its page shows it. If it is ever owed rather than sent, anyone may send it with claim_vault.",
 ];
 
 function json(value: unknown): CallToolResult {
@@ -61,6 +62,24 @@ function serviceFee(view: ChallengeView) {
     account: fee.account,
     percent: Number((fee.bps / 100).toFixed(2)),
     winner_receives: formatNear(String(bounty - (bounty * BigInt(fee.bps)) / 10_000n)),
+  };
+}
+
+/** A challenge's sealed Bearer vault prize, and where it stands. */
+function vaultPrize(view: ChallengeView) {
+  const vault = view.vault;
+  if (!vault) return undefined;
+  const state = !vault.to ? "held_by_the_challenge" : vault.delivered ? "delivered" : vault.in_flight ? "on_its_way" : "owed";
+  return {
+    name: `Bearer vault No. ${vault.token_id.padStart(4, "0")}`,
+    token_id: vault.token_id,
+    bearer_contract: view.bearer ?? null,
+    state,
+    ...(vault.to ? { to: vault.to } : {}),
+    // Bearer's site shows the vault's seal and what it holds, for bearer.testnet's vaults.
+    page: view.bearer === "bearer.testnet" ? `https://bearervault.xyz/v/${vault.token_id}` : null,
+    ...(state === "owed" ? { owed: "anyone may send it with claim_vault" } : {}),
+    note: "A sealed Bearer vault, beside any NEAR bounty. Bearer is a separate project by Bakeoff's author. The contract fixes which vault it is and keeps it sealed; what it holds is on other chains, read at its page.",
   };
 }
 
@@ -85,6 +104,7 @@ function summary(challenge: ChallengeConfig, view: ChallengeView, now: number) {
     pending: view.pending,
     pays_into_intents: Boolean(view.intents),
     ...(view.service_fee ? { service_fee: serviceFee(view) } : {}),
+    ...(view.vault ? { vault_prize: vaultPrize(view) } : {}),
     award: view.award && {
       evaluation: view.award.evaluation,
       winner: view.award.winner,
@@ -310,7 +330,7 @@ export function createServer(config: Config, deps: ServerDeps): McpServer {
     "submit_candidate",
     {
       title: "Submit a candidate for sealed evaluation",
-      description: `Sends a candidate config to the challenge contract for sealed evaluation in OutLayer's TEE, waits for the verdict, and reports any bounty it won. Costs ${SUBMIT_DEPOSIT} plus gas from the configured account, signed by near-cli from your keychain. The config becomes public on-chain. Each server process may send only a few submissions.`,
+      description: `Sends a candidate config to the challenge contract for sealed evaluation in OutLayer's TEE, waits for the verdict, and reports any bounty and vault prize it won. Costs ${SUBMIT_DEPOSIT} plus gas from the configured account, signed by near-cli from your keychain. The config becomes public on-chain. Each server process may send only a few submissions.`,
       inputSchema: {
         challenge_id: challengeId,
         config_json: z.string().describe("The candidate config as a JSON string, exactly as scored on practice"),
@@ -329,6 +349,7 @@ export function createServer(config: Config, deps: ServerDeps): McpServer {
         return json({
           ...result,
           award: result.award && { ...result.award, amount: formatNear(result.award.amount) },
+          ...(result.vault ? { vault: vaultPrize({ ...(await rpc.getChallenge(challenge_id)), vault: result.vault }) } : {}),
           submissions_left: budget.remaining,
         });
       } catch (error) {
@@ -358,6 +379,27 @@ export function createServer(config: Config, deps: ServerDeps): McpServer {
           ...(award.wrapped ? { wrapped: formatNear(award.wrapped) } : {}),
           ...(award.service_fee ? { service_fee: formatNear(award.service_fee) } : {}),
         });
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "claim_vault",
+    {
+      title: "Send a vault prize that is still owed",
+      description:
+        "Sends a challenge's sealed Bearer vault to the account it is owed to: the winner, when the verdict that won it could not send it or its transfer failed, or the owner who took it back. Any account may send it and the contract sends it only to that account; it costs the signer gas only. Returns the vault prize once Bearer's transfer settles.",
+      inputSchema: { challenge_id: challengeId },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async ({ challenge_id }) => {
+      try {
+        offered(challenge_id);
+        const vault = await claimVault(config, deps, challenge_id);
+        const view = await rpc.getChallenge(challenge_id);
+        return json(vaultPrize({ ...view, vault }));
       } catch (error) {
         return failure(error);
       }

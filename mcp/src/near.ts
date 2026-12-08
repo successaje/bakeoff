@@ -29,6 +29,20 @@ export interface Award {
 }
 
 export type ChallengeStatus = "Draft" | "Open" | "Awarded" | "Closed";
+
+/**
+ * A sealed Bearer vault the challenge holds as a prize (Bearer is a separate project by Bakeoff's
+ * author). Absent on challenges deployed before vault prizes, null where none is escrowed.
+ */
+export interface VaultPrize {
+  token_id: string;
+  /** Nanoseconds since the Unix epoch. */
+  escrowed_at: string;
+  /** The winner once awarded, or the owner once withdrawn; null while it is the prize. */
+  to: string | null;
+  in_flight: boolean;
+  delivered: boolean;
+}
 export type EvaluationStatus = "Pending" | "Passed" | "Failed" | "Rejected";
 
 /** `get_challenge` as the contract returns it. */
@@ -51,6 +65,9 @@ export interface ChallengeView {
   intents?: { wrap: string; verifier: string } | null;
   /** A share of a won bounty, in basis points, paid to `account`; absent or null where there is none. */
   service_fee?: { account: string; bps: number } | null;
+  /** The Bearer contract a vault prize may come from; absent or null where the challenge takes none. */
+  bearer?: string | null;
+  vault?: VaultPrize | null;
 }
 
 /** One entry of `get_evaluations` as the contract returns it. */
