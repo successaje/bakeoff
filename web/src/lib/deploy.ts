@@ -16,22 +16,23 @@
  * here is what that script and scripts/near/submit.sh read.
  */
 
+import { BEARER_CONTRACT } from "./bearer.ts";
 import type { Network, ServiceFee } from "./near.ts";
 import { sha256Hex } from "./near.ts";
 import type { Transaction } from "./transactions.ts";
 
 /**
- * The contract the board deploys: the reproducible build of commit 582f428, with service fees, the
- * NEAR Intents payout and room for attested model answers. Its metadata names that commit, so
- * scripts/near/verify-contract.sh can rebuild it and match a deployed copy, and it is the code
- * challenge-20261118175408.finishr.testnet runs. The board checks the bytes it serves against
- * this hash before asking the wallet to deploy them.
+ * The contract the board deploys: the reproducible build of commit 13f94a6, with vault prizes, service
+ * fees, the NEAR Intents payout and room for attested model answers. Its metadata names that commit,
+ * so scripts/near/verify-contract.sh can rebuild it and match a deployed copy. The board checks the
+ * bytes it serves against this hash before asking the wallet to deploy them. Challenges deployed
+ * before it run the build of 582f428 (FsqcVHi6…), which is locked into them and takes no vault.
  */
 export const CONTRACT = {
   path: "contract/bakeoff_contract.wasm",
-  bytes: 211_306,
+  bytes: 223_738,
   /** NEAR's code hash: base58 of the SHA-256 of the code. */
-  codeHash: "FsqcVHi64uFDznY3Vycqo2DgfZtMt9TYGumbNhx3XPu7",
+  codeHash: "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x",
 };
 
 /**
@@ -54,7 +55,7 @@ export const OUTLAYER_CONTRACT: Record<Network, string> = { testnet: "outlayer.t
 
 /**
  * Networks where the contract above is published once as a NEAR global contract (NEP-591), by its
- * code hash. A challenge there references that copy instead of storing its own 211 KB, so it
+ * code hash. A challenge there references that copy instead of storing its own 224 KB, so it
  * costs only its own state, and since it is referenced by hash, what it runs can never change.
  * scripts/near/publish-shared-contract.sh publishes it, burning about 21 NEAR once.
  *
@@ -83,7 +84,7 @@ const CENT = 10n ** 22n;
 /**
  * NEAR to send the new account: storage for its code, rules and starting state, rounded up to
  * 0.01 NEAR. A locked account can never be deleted, so anything beyond what it stores stays with
- * it; this sends what it needs, about 2.2 NEAR, where deploy.sh sends 2.5.
+ * it; this sends what it needs, about 2.3 NEAR, where deploy.sh sends 2.5.
  */
 export function storageDeposit(codeBytes: number, rulesJson: string): bigint {
   const bytes = BigInt(codeBytes) + BigInt(new TextEncoder().encode(rulesJson).length) + STATE_ALLOWANCE_BYTES;
@@ -117,6 +118,7 @@ export function initArgs({ network, owner, rulesJson, testSetSha256 }: DeployInp
     rules_json: rulesJson,
     test_set_sha256: testSetSha256,
     ...(SERVICE_FEE[network] ? { service_fee: SERVICE_FEE[network] } : {}),
+    ...(BEARER_CONTRACT[network] ? { bearer: BEARER_CONTRACT[network] } : {}),
   };
 }
 

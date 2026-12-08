@@ -7,6 +7,7 @@
  * OutLayer CLI encrypts them for the evaluator there.
  */
 
+import { BEARER_CONTRACT, vaultId } from "./bearer.ts";
 import type { Gates, Network } from "./near.ts";
 import type { Baseline } from "./registry.ts";
 
@@ -47,6 +48,8 @@ export interface Draft {
   /** Custom: every requirement set by hand, in the same units as the baseline. */
   custom: { accuracy: string; cost: string; p95: string };
   reward: string;
+  /** A sealed Bearer vault to offer as a prize too, by number; empty for none. Testnet only. */
+  vault: string;
   days: string;
   timeBudget: string;
   concurrency: string;
@@ -101,6 +104,7 @@ export function emptyDraft(network: Network, account: string | null, now = new D
     accuracyTarget: "92",
     custom: { accuracy: "", cost: "", p95: "" },
     reward: "5",
+    vault: "",
     days: "30",
     timeBudget: "75",
     concurrency: "16",
@@ -186,6 +190,10 @@ export function issuesOf(draft: Draft): Issue[] {
   if (!draft.title.trim()) add("challenge", "Give the challenge a title.");
   if (!draft.sponsor.trim()) add("challenge", "Name the team or company setting the goal.");
   if (!draft.summary.trim()) add("challenge", "Write a one-paragraph summary for the board.");
+  if (draft.vault.trim()) {
+    if (!BEARER_CONTRACT[draft.network]) add("reward", `Vault prizes run on testnet only for now; clear the vault to deploy on ${draft.network}.`);
+    else if (!vaultId(draft.vault)) add("reward", "A vault is named by its number, such as 46.");
+  }
 
   const categories = list(draft.categories), priorities = list(draft.priorities);
   if (!categories.length) add("task", "List at least one category.");
@@ -332,7 +340,26 @@ export function commandsOf(draft: Draft): string {
     "# 4. A trial run of your current agent. It never wins, and",
     "#    the board shows it as your baseline measured in the enclave.",
     `${network}${confirm} scripts/near/submit.sh ${BASELINE_PATH}`,
+    ...vaultCommand(draft, account),
   ].join("\n");
+}
+
+/** Escrowing the draft's vault prize from the owner's account, before the challenge opens. */
+function vaultCommand(draft: Draft, account: string): string[] {
+  const bearer = BEARER_CONTRACT[draft.network];
+  const id = vaultId(draft.vault);
+  if (!bearer || !id) return [];
+  const args = JSON.stringify({ receiver_id: challengeId({ ...draft, account }), token_id: id, msg: "" });
+  return [
+    "",
+    `# Before you open it: escrow Bearer vault ${id} as a prize.`,
+    "# The challenge keeps it only from you, sent this way.",
+    `near contract call-function as-transaction ${bearer} \\`,
+    `  nft_transfer_call json-args '${args}' \\`,
+    "  prepaid-gas '100.0 Tgas' attached-deposit '1 yoctoNEAR' \\",
+    `  sign-as ${account} network-config ${draft.network} \\`,
+    "  sign-with-keychain send",
+  ];
 }
 
 /** The arguments of the listing registry's `list`, every field present as the contract expects. */

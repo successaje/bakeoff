@@ -73,6 +73,9 @@ Connect with [NEAR Connect](https://docs.near.org/web3-apps/tutorials/web-login/
 | Send a reward into the winner's NEAR Intents balance, or retry a failed payment | Any connected account, from the notice on the challenge or result page |
 | Add wNEAR you hold | One approval unwraps it and funds the bounty |
 | Fund from another chain | Mainnet: see below |
+| Add a vault prize | Draft, on a challenge that takes vaults; see below |
+| Take the vault back | Draft, or after an unwon deadline with nothing pending |
+| Send a vault that is owed | Any connected account, from the prize card |
 
 ### Funding from another chain
 
@@ -107,6 +110,17 @@ Awards on contracts deployed before Intents payouts carry none of the new fields
 ### Service fees
 
 A challenge deployed with a service fee shows it before anyone submits: the sidebar's Reward gives what the winner receives after it, and the Rules tab names the fee's account and says it is fixed. Once a result wins, the result page notes the fee taken and whether it has been sent. `SERVICE_FEE` in [`src/lib/deploy.ts`](src/lib/deploy.ts) adds a fee to challenges deployed from the board; none is set, and the contract the board serves must be one that takes a fee before it is.
+
+### Vault prizes
+
+*Added on 2026-12-08, after the hackathon submission; testnet only.* A challenge can offer a sealed [Bearer](https://bearervault.xyz) vault as a prize, beside the NEAR reward or instead of it. Bearer is a separate project by Bakeoff's author; the board integrates it through Bearer's public contract and its published SDK, `@bearervault/sdk` ([`src/lib/bearer.ts`](src/lib/bearer.ts), [`src/components/VaultPrize.tsx`](src/components/VaultPrize.tsx)).
+
+- **Showing it.** The sidebar lists the vault under the reward. On the Overview tab, a Vault prize card shows its live badge, whether it is sealed and how many withdrawal signatures were ever requested (from the Bearer contract's `vault` view), what it holds on Bitcoin testnet4, Base Sepolia and Solana devnet (the SDK's `checkSeal`), who holds it now, and a link to its page on bearervault.xyz. The Rules tab says the vault was escrowed before opening and can't be swapped.
+- **Adding it.** In Manage, while the challenge is a draft, the owner enters a vault's number. The board checks it with `checkSeal`: sealed, no signature ever requested, held by the owner, and the Bearer contract locked. Then the owner's wallet sends it to the challenge with `nft_transfer_call` and 1 yoctoNEAR. The setup form takes a vault number too, and once the challenge is deployed, offers the same step, and writes the near-cli command into its commands.
+- **Where it stands.** Held by the contract; then on its way to the winner, or owed if its transfer could not go with the verdict, with a button any connected account can press; then delivered, still sealed. If nobody wins, the owner takes it back from Manage.
+- **What the board can't check.** A vault's coins are on other chains; the card reads them from public endpoints and says where each figure came from. The contract guarantees which vault it is and that it stays sealed, not its value.
+
+Challenges deployed from the board on testnet name `bearer.testnet` (`BEARER_CONTRACT`); mainnet challenges take no vault yet. Challenges deployed before vault prizes show nothing new.
 
 ## Run it
 

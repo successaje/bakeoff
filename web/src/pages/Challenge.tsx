@@ -18,11 +18,13 @@ import { DataExplorer } from "../components/DataExplorer.tsx";
 import { ErrorBoundary, ErrorNotice } from "../components/ErrorBoundary.tsx";
 import { ArrowRight, Check, Coins, Copy, Cube, External, Hash, Lock, More, Replay, Shield, Timer } from "../components/Icons.tsx";
 import { ManagePanel, RetryPayment } from "../components/Manage.tsx";
+import { VaultPrizeCard, VaultSideLine } from "../components/VaultPrize.tsx";
 import { CodeBlock, CopyButton, Countdown, DemoBadge, SelfListedBadge, DemoNotice, displayStatus, explorer, Reveal } from "../components/ui.tsx";
 import { type ChallengeDetail, forget, loadChallenge, rpcFor } from "../lib/data.ts";
 import { microDollars, percent, seconds, utc } from "../lib/format.ts";
 import { useAsync, usePrefersReducedMotion } from "../lib/hooks.ts";
 import { awardStage, feePercent, splitReward } from "../lib/payout.ts";
+import { vaultName } from "../lib/bearer.ts";
 import { challengeGates, type EvaluationView, formatNear, type Gates, isMissingAccount, type Metrics, nsToDate, sha256Hex, verdictMetrics } from "../lib/near.ts";
 import { enclaveBaseline } from "../lib/baseline.ts";
 import type { Baseline, ListedChallenge } from "../lib/registry.ts";
@@ -356,7 +358,10 @@ function Sidebar({ detail, sections }: { detail: ChallengeDetail; sections: { id
       </div>
       <div className="side-block">
         <h2>Reward</h2>
-        <p className="side-reward"><Coins /> {formatNear(award?.amount ?? view.bounty ?? "0")}</p>
+        {/* A vault-only prize leads with the vault rather than 0 NEAR. */}
+        {view.vault && BigInt(award?.amount ?? view.bounty ?? "0") === 0n
+          ? <p className="side-reward"><Lock /> Bearer vault {vaultName(view.vault.token_id)}</p>
+          : <><p className="side-reward"><Coins /> {formatNear(award?.amount ?? view.bounty ?? "0")}</p><VaultSideLine view={view} /></>}
         {view.service_fee && <p className="muted small">The winner receives {formatNear(splitReward(BigInt(award?.amount ?? view.bounty ?? "0"), view.service_fee).winner)}, after a {feePercent(view.service_fee.bps)} service fee</p>}
         <p className="muted small">{award ? (award.paid ? <>Paid {BigInt(award.to_intents ?? "0") > 0n ? "into the NEAR Intents balance of" : "to"} <Link to={`/accounts/${award.winner}`}>{award.winner}</Link></> : "Won, payment pending") : status === "open" ? "Held by the contract until a result meets every requirement" : status === "draft" ? "Escrowed when the owner opens it" : "Returned to the owner if nobody wins"}</p>
         {status === "open" && <p className="small"><Timer /> <Countdown closesAt={view.closes_at} /></p>}
@@ -431,6 +436,9 @@ function RulesTab({ detail }: { detail: ChallengeDetail }) {
           <li>The owner's own submissions are trial runs: recorded, never paid.</li>
           <li>A submission made before the deadline can still win after it.</li>
           <li>If nobody wins by the deadline, the owner can take the reward back.</li>
+          {detail.view.vault && (
+            <li>The winner also receives Bearer vault {vaultName(detail.view.vault.token_id)}, which the contract holds sealed. It was escrowed before the challenge opened and can't be swapped; it goes back to the owner only if nobody wins. The contract never opens it, so it arrives with no withdrawal signature ever requested.</li>
+          )}
           {detail.view.service_fee && (
             <li>A {feePercent(detail.view.service_fee.bps)} service fee goes to <span className="mono break">{detail.view.service_fee.account}</span> when the reward is won, and the winner receives the rest. It was fixed when the challenge was deployed and cannot change; nothing is taken if nobody wins.</li>
           )}
@@ -593,6 +601,7 @@ export function Challenge() {
   const overviewSections = [
     { id: "problem", label: "Overview" },
     ...(gates ? [{ id: "goal", label: "Goal" }] : []),
+    ...(view.vault ? [{ id: "vault-prize", label: "Vault prize" }] : []),
     { id: "testing", label: "How it's tested" },
     { id: "timeline", label: "Timeline" },
   ];
@@ -616,7 +625,7 @@ export function Challenge() {
             {award && data.winner && (
               <p className="cx-winline">
                 <Avatar id={award.winner} size={22} />
-                <span><Link to={`/accounts/${award.winner}`}><strong>{award.winner}</strong></Link> won {formatNear(award.amount)} at {percent(data.winner.accuracy_bp)}{cut !== null && cut > 0 ? `, ${cut}% cheaper than the baseline` : ""}</span>
+                <span><Link to={`/accounts/${award.winner}`}><strong>{award.winner}</strong></Link> won {formatNear(award.amount)}{view.vault?.to === award.winner ? ` and Bearer vault ${vaultName(view.vault.token_id)}` : ""} at {percent(data.winner.accuracy_bp)}{cut !== null && cut > 0 ? `, ${cut}% cheaper than the baseline` : ""}</span>
               </p>
             )}
           </div>
@@ -673,6 +682,11 @@ export function Challenge() {
                     </div>
                     <TheBar gates={gates} baseline={listing.baseline} best={best?.metrics ?? null} bestLabel={best?.label ?? ""} />
                   </div>
+                </DocSection>
+              )}
+              {view.vault && (
+                <DocSection id="vault-prize" title="Vault prize" intro={`${BigInt(award?.amount ?? view.bounty ?? "0") > 0n ? "Beside the NEAR reward, the" : "The"} winner receives a sealed Bearer vault: a token that controls its own Bitcoin, Base and Solana addresses, which nobody can withdraw from until its holder opens it.`}>
+                  <VaultPrizeCard id={id} network={network} view={view} onChanged={refresh} />
                 </DocSection>
               )}
               <DocSection id="testing" title="How it's tested" intro="Builders tune in the open and are scored in private, once, on tickets they never see.">

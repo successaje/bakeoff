@@ -13,6 +13,7 @@ import { useSession } from "../lib/session.tsx";
 import * as tx from "../lib/transactions.ts";
 import { Coins, Wallet } from "./Icons.tsx";
 import { ActionButton, CopyButton } from "./ui.tsx";
+import { ManageVault } from "./VaultPrize.tsx";
 
 interface Props {
   id: string;
@@ -36,6 +37,9 @@ export function ManagePanel({ id, network, view, rpc, onChanged }: Props) {
   const wrongNetwork = session.network !== network;
   const fundable = view.bounty !== undefined && (view.status === "Draft" || (view.status === "Open" && !deadlinePassed(view)));
   const bounty = BigInt(view.bounty ?? "0");
+  // Contracts with vault prizes (they report `vault`, null or not) let the owner withdraw what is
+  // left once a closed challenge's first withdrawal has closed it.
+  const withdrawsWhenClosed = view.vault !== undefined;
   const sendThen = async (transactions: tx.Transaction[], done: string) => {
     await send(transactions);
     onChanged();
@@ -94,7 +98,7 @@ export function ManagePanel({ id, network, view, rpc, onChanged }: Props) {
       )}
 
       {isOwner && bounty > 0n && (
-        view.status === "Draft" || (view.status === "Open" && deadlinePassed(view) && (view.pending ?? 0) === 0) ? (
+        view.status === "Draft" || (view.status === "Closed" && withdrawsWhenClosed) || (view.status === "Open" && deadlinePassed(view) && (view.pending ?? 0) === 0) ? (
           <div className="funding-step">
             <h4>Withdraw the reward</h4>
             <ActionButton label={`Withdraw ${formatNear(bounty)}`} run={() => sendThen([tx.withdrawBounty(id)], "The reward is on its way back to you.")} />
@@ -108,6 +112,7 @@ export function ManagePanel({ id, network, view, rpc, onChanged }: Props) {
         ) : null
       )}
 
+      {isOwner && <ManageVault id={id} network={network} view={view} onChanged={onChanged} />}
 
       {isOwner && fundable && <WnearBlock id={id} network={network} rpc={rpc} account={account} onChanged={onChanged} />}
       {isOwner && fundable && <CrossChain id={id} network={network} rpc={rpc} account={account} onChanged={onChanged} />}

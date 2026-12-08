@@ -41,6 +41,16 @@ export interface Award {
 
 export type ChallengeStatus = "Draft" | "Open" | "Awarded" | "Closed";
 
+/** A sealed Bearer vault escrowed as a prize, on challenges deployed with a Bearer contract. */
+export interface VaultPrize {
+  token_id: string;
+  escrowed_at: string;
+  /** The winner once awarded, or the owner once withdrawn; null while it is the prize. */
+  to: string | null;
+  in_flight: boolean;
+  delivered: boolean;
+}
+
 export interface ChallengeView {
   owner: string;
   status: ChallengeStatus;
@@ -60,6 +70,10 @@ export interface ChallengeView {
   intents?: { wrap: string; verifier: string } | null;
   /** Absent or null where the challenge takes no service fee. */
   service_fee?: ServiceFee | null;
+  /** The Bearer contract a vault prize may come from; absent on challenges deployed before vault prizes. */
+  bearer?: string | null;
+  /** The vault prize, once the owner escrows one. */
+  vault?: VaultPrize | null;
 }
 
 export interface EvaluationView {

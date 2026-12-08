@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Publishes the challenge contract once as a NEAR global contract (NEP-591), by its code hash, so
-# new challenges reference it instead of storing their own 211 KB. Referenced by hash, the code a
+# new challenges reference it instead of storing their own 224 KB. Referenced by hash, the code a
 # challenge runs can never change, even by whoever published it. Publishing an already published
 # hash is skipped.
 #

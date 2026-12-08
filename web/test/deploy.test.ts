@@ -11,12 +11,12 @@ const draft = { ...emptyDraft("testnet", "kettle.testnet", new Date("2026-11-17"
 const rulesJson = json(rulesOf(draft));
 const input = { network: "testnet" as const, owner: "kettle.testnet", challenge: "challenge-triage.kettle.testnet", rulesJson, testSetSha256: "1b1730710c80057615229d18513308fc0fa3130b8ac281da54d399522ef5b17a" };
 
-test("the contract the board serves is the build the newest testnet challenges run", async () => {
+test("the contract the board serves is the reproducible build with vault prizes", async () => {
   assert.equal(code.length, CONTRACT.bytes);
-  // NEAR reports this code hash for challenge-20261113142333.finishr.testnet and its siblings.
-  assert.equal(await codeHash(code), "FsqcVHi64uFDznY3Vycqo2DgfZtMt9TYGumbNhx3XPu7");
+  // scripts/build-contract.sh builds commit 13f94a6 to this code hash.
+  assert.equal(await codeHash(code), "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x");
   // A reproducible build names its commit in the metadata it embeds.
-  assert.ok(new TextDecoder().decode(code).includes("git+https://github.com/successaje/bakeoff?rev=582f4281d5ca4e45fad0f11ab43d368dd9051a48"));
+  assert.ok(new TextDecoder().decode(code).includes("git+https://github.com/successaje/bakeoff?rev=13f94a6343da0845ea43f633b27a600688d0918c"));
   assert.equal(await codeHash(code), CONTRACT.codeHash);
 });
 
@@ -38,7 +38,7 @@ test("one transaction creates, funds, deploys and initialises the challenge, and
   assert.deepEqual(call.type === "FunctionCall" && call.params.args, initArgs(input));
 });
 
-test("new gets what deploy.sh gives it: the owner, OutLayer, the evaluator, the secrets and the rules", () => {
+test("new gets what deploy.sh gives it: the owner, OutLayer, the evaluator, the secrets, the rules and Bearer", () => {
   assert.deepEqual(initArgs(input), {
     owner: "kettle.testnet",
     outlayer: "outlayer.testnet",
@@ -46,16 +46,20 @@ test("new gets what deploy.sh gives it: the owner, OutLayer, the evaluator, the 
     secrets: { profile: "bakeoff", owner: "kettle.testnet" },
     rules_json: rulesJson,
     test_set_sha256: input.testSetSha256,
+    bearer: "bearer.testnet",
   });
-  assert.equal((initArgs({ ...input, network: "mainnet" }) as { outlayer: string }).outlayer, "outlayer.near");
+  const mainnet = initArgs({ ...input, network: "mainnet" }) as { outlayer: string; bearer?: string };
+  assert.equal(mainnet.outlayer, "outlayer.near");
+  // Vault prizes are testnet only for now: a mainnet challenge takes no vault.
+  assert.equal(mainnet.bearer, undefined);
   // FastFS names a file by its SHA-256, so each network's URL serves the build its hash pins.
   for (const evaluator of Object.values(EVALUATOR)) assert.ok(evaluator.url.endsWith(`/${evaluator.sha256}.wasm`), evaluator.url);
 });
 
-test("the challenge is sent what it stores, about 2.2 NEAR, rounded up to 0.01", () => {
+test("the challenge is sent what it stores, about 2.3 NEAR, rounded up to 0.01", () => {
   const deposit = storageDeposit(code.length, rulesJson);
   const near = Number(deposit) / 1e24;
-  assert.ok(near > 2.13 && near < 2.25, `got ${near}`);
+  assert.ok(near > 2.25 && near < 2.35, `got ${near}`);
   assert.equal(deposit % 10n ** 22n, 0n);
 });
 
@@ -83,7 +87,7 @@ test("on the shared contract, one transaction uses the published code by hash an
   const tx = deploySharedTransaction(input, CONTRACT.codeHash);
   assert.deepEqual(tx.actions.map((a) => a.type), ["CreateAccount", "Transfer", "UseGlobalContract", "FunctionCall"]);
   const use = tx.actions[2]!;
-  assert.deepEqual(use.type === "UseGlobalContract" && use.params, { contractIdentifier: { codeHash: "FsqcVHi64uFDznY3Vycqo2DgfZtMt9TYGumbNhx3XPu7" } });
+  assert.deepEqual(use.type === "UseGlobalContract" && use.params, { contractIdentifier: { codeHash: "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x" } });
   const call = tx.actions[3]!;
   assert.deepEqual(call.type === "FunctionCall" && call.params.args, initArgs(input));
   assert.ok(!tx.actions.some((a) => (a.type as string) === "AddKey" || a.type === "DeployContract"));

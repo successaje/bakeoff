@@ -12,6 +12,11 @@
 //! the bounty as wNEAR in their Intents balance, through mocks of wrap.near
 //! and intents.near, and a deposit the verifier refuses comes back as NEAR.
 //!
+//! The vault-prize tests run against Bearer's locked contract, the build on
+//! bearer.testnet, with its sandbox signer: a vault the owner escrows reaches
+//! the winner still sealed with no signature requested, or returns to the
+//! owner, and a vault the challenge must not take is handed back.
+//!
 //! Needs the contract wasm files; run through `scripts/test-sandbox.sh`.
 
 use anyhow::{ensure, Context, Result};
@@ -20,8 +25,9 @@ use bakeoff_evaluator::{
 };
 use near_workspaces::network::Sandbox;
 use near_workspaces::operations::Function;
+use near_workspaces::result::ExecutionFinalResult;
 use near_workspaces::types::{Gas, NearToken};
-use near_workspaces::{Account, Contract, Worker};
+use near_workspaces::{Account, AccountId, Contract, Worker};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -155,6 +161,16 @@ async fn setup_with(
     intents: Option<Value>,
     service_fee: Option<Value>,
 ) -> Result<Setup> {
+    setup_full(worker, intents, service_fee, None).await
+}
+
+/// `setup_with`, taking vault prizes from the Bearer contract `bearer` if one is given.
+async fn setup_full(
+    worker: Worker<Sandbox>,
+    intents: Option<Value>,
+    service_fee: Option<Value>,
+    bearer: Option<&AccountId>,
+) -> Result<Setup> {
     let owner = worker.dev_create_account().await?;
     let outlayer = worker.dev_deploy(&wasm("mock_outlayer")?).await?;
     outlayer.call("new").transact().await?.into_result()?;
@@ -178,6 +194,7 @@ async fn setup_with(
             "test_set_sha256": sha256_hex(test_set.as_bytes()),
             "intents": intents,
             "service_fee": service_fee,
+            "bearer": bearer,
         }))
         .transact()
         .await?
@@ -262,12 +279,27 @@ async fn evaluate_paid_as(
     client: &mut LabelledClient,
     payout: Option<&str>,
 ) -> Result<Value> {
+    let (recorded, _) =
+        evaluate_with_gas(submitter, setup, request_id, client, payout, 300).await?;
+    Ok(recorded)
+}
+
+/// `evaluate_paid_as`, sending the submission with `tgas` of gas, and returning its
+/// transaction's outcome beside the recorded evaluation.
+async fn evaluate_with_gas(
+    submitter: &Account,
+    setup: &Setup,
+    request_id: u32,
+    client: &mut LabelledClient,
+    payout: Option<&str>,
+    tgas: u64,
+) -> Result<(Value, ExecutionFinalResult)> {
     let candidate = read(CANDIDATE)?;
     let submission = submitter
         .call(setup.challenge.id(), "submit")
         .args_json(json!({"config_json": candidate, "payout": payout}))
         .deposit(SUBMIT_DEPOSIT)
-        .gas(Gas::from_tgas(300))
+        .gas(Gas::from_tgas(tgas))
         .transact_async()
         .await?;
     wait_for_requests(&setup.outlayer, request_id + 1).await?;
@@ -287,7 +319,7 @@ async fn evaluate_paid_as(
         .into_result()?;
     let outcome = submission.await?;
     ensure!(outcome.is_success(), "submit failed: {outcome:?}");
-    evaluation(&setup.challenge, request_id).await
+    Ok((evaluation(&setup.challenge, request_id).await?, outcome))
 }
 
 async fn evaluation(challenge: &Contract, id: u32) -> Result<Value> {
@@ -1062,5 +1094,439 @@ async fn a_fee_that_cannot_be_delivered_waits_to_be_sent_again() -> Result<()> {
         .transact()
         .await?;
     ensure!(again.is_failure() && format!("{again:?}").contains("the service fee has been sent"));
+    Ok(())
+}
+
+// A sealed Bearer vault as a prize, against Bearer's locked contract (scripts/fetch-bearer.sh).
+
+/// What `create_vault` takes on bearer.testnet.
+const VAULT_CREATE_DEPOSIT: NearToken = NearToken::from_millinear(50);
+const ONE_YOCTO: NearToken = NearToken::from_yoctonear(1);
+
+/// Bearer's locked build and the signer it asks for each vault's keys, initialised as Bearer's own
+/// sandbox tests initialise them.
+async fn deploy_bearer(worker: &Worker<Sandbox>, seed: &str) -> Result<Contract> {
+    let signer = worker.dev_deploy(&wasm("bearer_mock_signer")?).await?;
+    signer
+        .call("new")
+        .args_json(json!({"seed": seed}))
+        .transact()
+        .await?
+        .into_result()?;
+    let bearer = worker.dev_deploy(&wasm("bearer")?).await?;
+    bearer
+        .call("new")
+        .args_json(json!({
+            "signer_id": signer.id(),
+            "config": {
+                "evm_chain_ids": [84532],
+                "max_btc_inputs": 4,
+                "create_deposit": VAULT_CREATE_DEPOSIT.as_yoctonear().to_string(),
+                "withdraw_deposit": NearToken::from_millinear(10).as_yoctonear().to_string(),
+                "mpc_sign_deposit": "1",
+            },
+            "base_uri": null,
+        }))
+        .transact()
+        .await?
+        .into_result()?;
+    Ok(bearer)
+}
+
+/// A challenge that takes vault prizes from a freshly deployed Bearer contract.
+async fn setup_with_bearer() -> Result<(Setup, Contract)> {
+    let worker = near_workspaces::sandbox().await?;
+    let bearer = deploy_bearer(&worker, "bakeoff-vault-prizes").await?;
+    let setup = setup_full(worker, None, None, Some(bearer.id())).await?;
+    Ok((setup, bearer))
+}
+
+/// Mints a sealed vault to `holder`, with its keys, and returns its token id.
+async fn mint_vault(bearer: &Contract, holder: &Account) -> Result<String> {
+    let id: String = holder
+        .call(bearer.id(), "create_vault")
+        .args_json(json!({"name": null, "finish": "obsidian"}))
+        .deposit(VAULT_CREATE_DEPOSIT)
+        .gas(Gas::from_tgas(100))
+        .transact()
+        .await?
+        .into_result()?
+        .json()?;
+    let vault = vault_view(bearer, &id).await?;
+    ensure!(
+        !vault["keys"].is_null(),
+        "vault {id} has no keys yet: {vault}"
+    );
+    Ok(id)
+}
+
+async fn vault_view(bearer: &Contract, id: &str) -> Result<Value> {
+    Ok(bearer
+        .view("vault")
+        .args_json(json!({"token_id": id}))
+        .await?
+        .json()?)
+}
+
+/// `holder` sends vault `id` to `receiver` with `nft_transfer_call`, the way an owner escrows a
+/// prize. Returns Bearer's answer: whether the receiver kept it.
+async fn transfer_call(
+    bearer: &Contract,
+    holder: &Account,
+    receiver: &AccountId,
+    id: &str,
+) -> Result<bool> {
+    Ok(holder
+        .call(bearer.id(), "nft_transfer_call")
+        .args_json(json!({"receiver_id": receiver, "token_id": id, "msg": ""}))
+        .deposit(ONE_YOCTO)
+        // What the board's escrow transaction attaches.
+        .gas(Gas::from_tgas(100))
+        .transact()
+        .await?
+        .into_result()?
+        .json()?)
+}
+
+/// Fails unless `account` holds vault `id`, still sealed, with no withdrawal signature requested.
+async fn ensure_sealed_with(bearer: &Contract, id: &str, account: &AccountId) -> Result<Value> {
+    let vault = vault_view(bearer, id).await?;
+    ensure!(
+        vault["owner_id"] == json!(account),
+        "vault {id} is held by {}, not {account}",
+        vault["owner_id"]
+    );
+    ensure!(
+        vault["state"]["kind"] == json!("sealed"),
+        "vault {id} is not sealed: {vault}"
+    );
+    ensure!(
+        vault["signatures_requested"] == json!(0),
+        "vault {id} had signatures requested: {vault}"
+    );
+    Ok(vault)
+}
+
+/// Waits until the challenge has recorded the vault's transfer, delivered or failed.
+async fn settled_vault(challenge: &Contract) -> Result<Value> {
+    let mut view = challenge_view(challenge).await?;
+    for _ in 0..40 {
+        let vault = &view["vault"];
+        if !vault["to"].is_null() && vault["in_flight"] == json!(false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        view = challenge_view(challenge).await?;
+    }
+    Ok(view)
+}
+
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn a_vault_prize_reaches_the_winner_still_sealed() -> Result<()> {
+    let (setup, bearer) = setup_with_bearer().await?;
+    let id = mint_vault(&bearer, &setup.owner).await?;
+    ensure!(transfer_call(&bearer, &setup.owner, setup.challenge.id(), &id).await?);
+    ensure_sealed_with(&bearer, &id, setup.challenge.id()).await?;
+    let view = challenge_view(&setup.challenge).await?;
+    ensure!(
+        view["vault"]["token_id"] == json!(id) && view["vault"]["to"].is_null(),
+        "vault not escrowed: {view}"
+    );
+    ensure!(view["bearer"] == json!(bearer.id()));
+
+    let bounty = NearToken::from_near(5);
+    let closes_at = block_time_ns(&setup.worker).await? + 3_600_000_000_000;
+    fund_and_open(&setup.owner, &setup.challenge, bounty, closes_at).await?;
+    let contributor = setup.worker.dev_create_account().await?;
+    let (recorded, outcome) = evaluate_with_gas(
+        &contributor,
+        &setup,
+        0,
+        &mut LabelledClient::new(&setup.test_set)?,
+        None,
+        300,
+    )
+    .await?;
+    ensure!(
+        recorded["status"] == json!("Passed"),
+        "unexpected evaluation: {recorded}"
+    );
+
+    // Sent by the verdict's own callback: nobody claimed it.
+    let view = settled_vault(&setup.challenge).await?;
+    ensure!(
+        view["vault"]["delivered"] == json!(true),
+        "vault not delivered: {view}"
+    );
+    ensure!(view["vault"]["to"] == json!(contributor.id()));
+    ensure!(
+        view["award"]["paid"] == json!(true),
+        "award not paid: {view}"
+    );
+    let vault = ensure_sealed_with(&bearer, &id, contributor.id()).await?;
+    let custody: Vec<&Value> = vault["custody"]
+        .as_array()
+        .context("custody")?
+        .iter()
+        .map(|c| &c["account_id"])
+        .collect();
+    ensure!(
+        custody
+            == [
+                &json!(setup.owner.id()),
+                &json!(setup.challenge.id()),
+                &json!(contributor.id())
+            ],
+        "unexpected custody: {custody:?}"
+    );
+
+    // What the callback that recorded the verdict, awarded the bounty and sent the vault burnt.
+    // Bearer's transfer is its own receipt, which lands after the submission's outcome is final.
+    let award = outcome
+        .receipt_outcomes()
+        .iter()
+        .find(|o| {
+            o.executor_id == *setup.challenge.id()
+                && o.logs.iter().any(|l| l.contains("\"bounty_awarded\""))
+        })
+        .context("the award callback")?;
+    println!(
+        "the award callback that sent the NEAR and the vault burnt {} Tgas",
+        award.gas_burnt.as_tgas()
+    );
+    Ok(())
+}
+
+/// A verdict's callback gets 30 Tgas plus what its submission's gas leaves after OutLayer's 150.
+/// Even a submission sent with the 220 Tgas minimum leaves it enough to send the vault itself.
+/// (With less, the vault stays owed to the winner and anyone sends it with `claim_vault`; the unit
+/// tests cover that, and `a_vault_transfer_that_fails_stays_owed_and_is_sent_again` the claim.)
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn a_submission_with_the_least_gas_still_sends_the_vault_with_its_verdict() -> Result<()> {
+    let (setup, bearer) = setup_with_bearer().await?;
+    let id = mint_vault(&bearer, &setup.owner).await?;
+    ensure!(transfer_call(&bearer, &setup.owner, setup.challenge.id(), &id).await?);
+    let closes_at = block_time_ns(&setup.worker).await? + 3_600_000_000_000;
+    fund_and_open(
+        &setup.owner,
+        &setup.challenge,
+        NearToken::from_near(1),
+        closes_at,
+    )
+    .await?;
+    let contributor = setup.worker.dev_create_account().await?;
+    let (recorded, _) = evaluate_with_gas(
+        &contributor,
+        &setup,
+        0,
+        &mut LabelledClient::new(&setup.test_set)?,
+        None,
+        220,
+    )
+    .await?;
+    ensure!(recorded["status"] == json!("Passed"));
+    let view = settled_vault(&setup.challenge).await?;
+    ensure!(
+        view["vault"]["to"] == json!(contributor.id()) && view["vault"]["delivered"] == json!(true),
+        "the vault was not sent with the verdict: {view}"
+    );
+    ensure_sealed_with(&bearer, &id, contributor.id()).await?;
+
+    // Nothing is left to claim, by anyone.
+    let again = contributor
+        .call(setup.challenge.id(), "claim_vault")
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?;
+    ensure!(again.is_failure() && format!("{again:?}").contains("the vault has been delivered"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn an_unwon_vault_returns_to_the_owner_still_sealed() -> Result<()> {
+    let (setup, bearer) = setup_with_bearer().await?;
+    let id = mint_vault(&bearer, &setup.owner).await?;
+    ensure!(transfer_call(&bearer, &setup.owner, setup.challenge.id(), &id).await?);
+    let bounty = NearToken::from_near(2);
+    let closes_at = block_time_ns(&setup.worker).await? + 30_000_000_000;
+    fund_and_open(&setup.owner, &setup.challenge, bounty, closes_at).await?;
+    let contributor = setup.worker.dev_create_account().await?;
+    let recorded = evaluate_as(
+        &contributor,
+        &setup,
+        0,
+        &mut LabelledClient::wrong(&setup.test_set)?,
+    )
+    .await?;
+    ensure!(recorded["status"] == json!("Failed"));
+
+    let early = setup
+        .owner
+        .call(setup.challenge.id(), "withdraw_vault")
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?;
+    ensure!(early.is_failure() && format!("{early:?}").contains("open until its deadline"));
+
+    while block_time_ns(&setup.worker).await? <= closes_at {
+        setup.worker.fast_forward(50).await?;
+    }
+    setup
+        .owner
+        .call(setup.challenge.id(), "withdraw_vault")
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?
+        .into_result()?;
+    let view = settled_vault(&setup.challenge).await?;
+    ensure!(
+        view["status"] == json!("Closed") && view["vault"]["delivered"] == json!(true),
+        "unexpected challenge: {view}"
+    );
+    ensure_sealed_with(&bearer, &id, setup.owner.id()).await?;
+
+    // Withdrawing the vault closed the challenge; the bounty comes back after it.
+    let before = setup.owner.view_account().await?.balance;
+    setup
+        .owner
+        .call(setup.challenge.id(), "withdraw_bounty")
+        .transact()
+        .await?
+        .into_result()?;
+    let gained = setup.owner.view_account().await?.balance.as_yoctonear() - before.as_yoctonear();
+    ensure!(gained > bounty.as_yoctonear() - NearToken::from_millinear(10).as_yoctonear());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn a_token_from_another_nft_contract_is_handed_back() -> Result<()> {
+    let (setup, _bearer) = setup_with_bearer().await?;
+    // Another copy of Bearer's contract: an NFT contract the challenge was not deployed with.
+    let other = deploy_bearer(&setup.worker, "another-nft-contract").await?;
+    let id = mint_vault(&other, &setup.owner).await?;
+    ensure!(!transfer_call(&other, &setup.owner, setup.challenge.id(), &id).await?);
+    ensure_sealed_with(&other, &id, setup.owner.id()).await?;
+    let view = challenge_view(&setup.challenge).await?;
+    ensure!(view["vault"].is_null(), "a vault was recorded: {view}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn a_vault_from_anyone_but_the_owner_is_handed_back() -> Result<()> {
+    let (setup, bearer) = setup_with_bearer().await?;
+    let stranger = setup.worker.dev_create_account().await?;
+    let id = mint_vault(&bearer, &stranger).await?;
+    ensure!(!transfer_call(&bearer, &stranger, setup.challenge.id(), &id).await?);
+    ensure_sealed_with(&bearer, &id, stranger.id()).await?;
+    let view = challenge_view(&setup.challenge).await?;
+    ensure!(view["vault"].is_null(), "a vault was recorded: {view}");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn a_vault_sent_after_opening_is_handed_back() -> Result<()> {
+    let (setup, bearer) = setup_with_bearer().await?;
+    let id = mint_vault(&bearer, &setup.owner).await?;
+    let closes_at = block_time_ns(&setup.worker).await? + 3_600_000_000_000;
+    fund_and_open(
+        &setup.owner,
+        &setup.challenge,
+        NearToken::from_near(1),
+        closes_at,
+    )
+    .await?;
+    ensure!(!transfer_call(&bearer, &setup.owner, setup.challenge.id(), &id).await?);
+    ensure_sealed_with(&bearer, &id, setup.owner.id()).await?;
+    let view = challenge_view(&setup.challenge).await?;
+    ensure!(view["vault"].is_null(), "a vault was recorded: {view}");
+    Ok(())
+}
+
+/// A transfer Bearer refuses leaves the vault owed to the winner, and it is sent once it can be.
+/// A deployed challenge has no keys, so nothing can take a vault from it; the sandbox's challenge
+/// account still has one, which the test uses to move the vault away so that Bearer refuses the
+/// challenge's transfer.
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn a_vault_transfer_that_fails_stays_owed_and_is_sent_again() -> Result<()> {
+    let (setup, bearer) = setup_with_bearer().await?;
+    let id = mint_vault(&bearer, &setup.owner).await?;
+    ensure!(transfer_call(&bearer, &setup.owner, setup.challenge.id(), &id).await?);
+    let closes_at = block_time_ns(&setup.worker).await? + 3_600_000_000_000;
+    fund_and_open(
+        &setup.owner,
+        &setup.challenge,
+        NearToken::from_near(1),
+        closes_at,
+    )
+    .await?;
+
+    let elsewhere = setup.worker.dev_create_account().await?;
+    let moved = setup
+        .challenge
+        .as_account()
+        .call(bearer.id(), "nft_transfer")
+        .args_json(json!({"receiver_id": elsewhere.id(), "token_id": id}))
+        .deposit(ONE_YOCTO)
+        .transact()
+        .await?
+        .into_result()?;
+    // What Bearer's `nft_transfer` costs, against the 20 Tgas the contract attaches to it.
+    let burnt = moved
+        .receipt_outcomes()
+        .iter()
+        .find(|o| o.executor_id == *bearer.id())
+        .context("Bearer's nft_transfer")?
+        .gas_burnt;
+    println!("Bearer's nft_transfer burnt {} Tgas", burnt.as_tgas());
+    ensure!(burnt.as_tgas() < 20, "nft_transfer burnt {burnt:?}");
+
+    let contributor = setup.worker.dev_create_account().await?;
+    let recorded = evaluate_as(
+        &contributor,
+        &setup,
+        0,
+        &mut LabelledClient::new(&setup.test_set)?,
+    )
+    .await?;
+    ensure!(recorded["status"] == json!("Passed"));
+    let view = settled_vault(&setup.challenge).await?;
+    ensure!(
+        view["vault"]["to"] == json!(contributor.id())
+            && view["vault"]["in_flight"] == json!(false)
+            && view["vault"]["delivered"] == json!(false),
+        "the failed transfer was not recorded: {view}"
+    );
+    ensure!(
+        view["award"]["paid"] == json!(true),
+        "award not paid: {view}"
+    );
+
+    // The vault comes back, with a plain transfer that calls no hook, and anyone sends it on.
+    elsewhere
+        .call(bearer.id(), "nft_transfer")
+        .args_json(json!({"receiver_id": setup.challenge.id(), "token_id": id}))
+        .deposit(ONE_YOCTO)
+        .transact()
+        .await?
+        .into_result()?;
+    elsewhere
+        .call(setup.challenge.id(), "claim_vault")
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?
+        .into_result()?;
+    let view = settled_vault(&setup.challenge).await?;
+    ensure!(
+        view["vault"]["delivered"] == json!(true),
+        "vault not delivered: {view}"
+    );
+    ensure_sealed_with(&bearer, &id, contributor.id()).await?;
     Ok(())
 }
