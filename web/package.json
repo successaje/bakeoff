@@ -14,6 +14,7 @@
     "film": "node scripts/render-film.mjs"
   },
   "dependencies": {
+    "@bearervault/sdk": "0.3.1",
     "@fontsource-variable/geist": "5.3.0",
     "@fontsource-variable/geist-mono": "5.3.0",
     "@fontsource/instrument-serif": "5.3.0",

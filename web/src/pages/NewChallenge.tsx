@@ -15,6 +15,7 @@ import { ArrowRight, Check, Download, Lock, Plus, Shield } from "../components/I
 import { microDollars, percent, seconds } from "../lib/format.ts";
 import type { Gates, Network } from "../lib/near.ts";
 import { LISTING_REGISTRY } from "../lib/registry.ts";
+import { BEARER_CONTRACT } from "../lib/bearer.ts";
 import { useSession } from "../lib/session.tsx";
 import { WalletDeploy } from "../components/WalletDeploy.tsx";
 import {
@@ -347,12 +348,17 @@ export function NewChallenge() {
                 <Field label="Open for" hint={hours > 0 ? `${hours} hours on the challenge page.` : undefined}>
                   <Unit unit="days"><input className="input" inputMode="numeric" value={draft.days} onChange={(e) => up({ days: e.target.value })} /></Unit>
                 </Field>
+                {BEARER_CONTRACT[draft.network] && (
+                  <Field label="Vault prize, optional" hint={<>A sealed Bearer vault you hold on <span className="mono">{BEARER_CONTRACT[draft.network]}</span>, by number. The winner receives it still sealed, and it comes back to you if nobody wins. You escrow it from your wallet once the challenge is deployed, before you open it. Bearer is a separate project by Bakeoff's author.</>}>
+                    <input className="input mono" value={draft.vault} onChange={(e) => up({ vault: e.target.value })} placeholder="None" spellCheck={false} />
+                  </Field>
+                )}
               </div>
               <p className="muted small setup-costs">Deploying from your wallet costs about 2.2 NEAR of storage, which stays with the locked challenge; the scripts send 2.5 NEAR, which you get back by deleting the challenge before you lock it. Storing the test cases takes a deposit of about 0.25 NEAR, and each scoring run about 0.02 NEAR.</p>
             </Section>
 
             <Section index={5} id="deploy" title="Deploy from your wallet" lede="One approval in your wallet creates the challenge account, sends it the storage it needs, deploys the Bakeoff contract and sets it up with your rules. Or run the scripts in the Commands tab instead.">
-              <WalletDeploy network={draft.network} owner={draft.account.trim()} challenge={id} rulesJson={files.rules.text} ready={ready} onOwner={(account) => up({ account })} onDownload={(name, text) => download(name, text, "text/plain")} />
+              <WalletDeploy network={draft.network} owner={draft.account.trim()} challenge={id} rulesJson={files.rules.text} vault={draft.vault.trim()} ready={ready} onOwner={(account) => up({ account })} onDownload={(name, text) => download(name, text, "text/plain")} />
             </Section>
           </div>
 
@@ -402,7 +408,7 @@ export function NewChallenge() {
               </div>
               {tab === "commands" && (
                 <ol className="setup-next">
-                  <li><span className="mono">5</span><div><strong>Fund and open it</strong><p className="small text-2">On <Link to={`/challenges/${id}`}>its page</Link>, connect {draft.account || "the owner's wallet"} and use Manage: fund {num(draft.reward) ?? "the reward in"} NEAR, then open it for {hours || "the number of"} hours.</p></div></li>
+                  <li><span className="mono">5</span><div><strong>Fund and open it</strong><p className="small text-2">On <Link to={`/challenges/${id}`}>its page</Link>, connect {draft.account || "the owner's wallet"} and use Manage: fund {num(draft.reward) ?? "the reward in"} NEAR{draft.vault.trim() ? `, escrow vault ${draft.vault.trim()} if you haven't with the command above,` : ""} then open it for {hours || "the number of"} hours.</p></div></li>
                   <li><span className="mono">6</span><div><strong>Lock it</strong><p className="small text-2">Deletes the challenge account's keys, so nobody, you included, can change its code. This cannot be undone. A challenge deployed from your wallet has no keys to delete.</p><CodeBlock code={lockCommand(draft)} /></div></li>
                   <li><span className="mono">7</span><div><strong>List it on the board</strong><p className="small text-2">{LISTING_REGISTRY[draft.network]
                     ? <>From the Listing tab, list it on-chain in <span className="mono">{LISTING_REGISTRY[draft.network]}</span> as {draft.account || "the owner's account"}, or add the listing to <span className="mono">web/public/challenges.json</span> with a pull request.</>

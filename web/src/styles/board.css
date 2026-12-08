@@ -731,3 +731,25 @@ a.live-pill:hover svg { transform: translateX(3px); }
 
 /* The baseline as the enclave measured it, under the owner's published figure. */
 .today-enclave { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--text-2); }
+
+/* A sealed Bearer vault as a prize. */
+.side-vault { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: var(--text-sm); font-weight: 560; }
+.side-vault svg { width: 15px; height: 15px; color: var(--accent); flex: none; }
+.vault-card { display: grid; gap: var(--space-3); }
+.vault-card h3 { margin: 0; }
+.vault-head p { margin: 2px 0 0; }
+.vault-head .side-chips { margin-top: 8px; }
+.vault-badge { display: block; height: 20px; width: auto; max-width: 100%; margin-top: 8px; }
+.vault-address { white-space: nowrap; }
+.vault-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-4); margin: 0; }
+.vault-facts div { display: grid; gap: 2px; min-width: 0; }
+.vault-facts dt { color: var(--text-2); font-size: var(--text-sm); }
+.vault-facts dd { margin: 0; font-weight: 560; }
+.vault-contents { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.vault-contents svg { display: inline-block; width: 12px; height: 12px; vertical-align: -1px; }
+.vault-card p svg { display: inline-block; width: 13px; height: 13px; vertical-align: -2px; }
+.vault-escrow { display: grid; gap: var(--space-2); }
+.vault-escrow .input { max-width: 16rem; }
+@media (max-width: 560px) {
+  .vault-facts { grid-template-columns: minmax(0, 1fr); }
+}

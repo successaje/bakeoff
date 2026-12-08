@@ -38,7 +38,7 @@ test("one transaction creates, funds, deploys and initialises the challenge, and
   assert.deepEqual(call.type === "FunctionCall" && call.params.args, initArgs(input));
 });
 
-test("new gets what deploy.sh gives it: the owner, OutLayer, the evaluator, the secrets and the rules", () => {
+test("new gets what deploy.sh gives it: the owner, OutLayer, the evaluator, the secrets, the rules and Bearer", () => {
   assert.deepEqual(initArgs(input), {
     owner: "kettle.testnet",
     outlayer: "outlayer.testnet",
@@ -46,8 +46,12 @@ test("new gets what deploy.sh gives it: the owner, OutLayer, the evaluator, the 
     secrets: { profile: "bakeoff", owner: "kettle.testnet" },
     rules_json: rulesJson,
     test_set_sha256: input.testSetSha256,
+    bearer: "bearer.testnet",
   });
-  assert.equal((initArgs({ ...input, network: "mainnet" }) as { outlayer: string }).outlayer, "outlayer.near");
+  const mainnet = initArgs({ ...input, network: "mainnet" }) as { outlayer: string; bearer?: string };
+  assert.equal(mainnet.outlayer, "outlayer.near");
+  // Vault prizes are testnet only for now: a mainnet challenge takes no vault.
+  assert.equal(mainnet.bearer, undefined);
   // FastFS names a file by its SHA-256, so each network's URL serves the build its hash pins.
   for (const evaluator of Object.values(EVALUATOR)) assert.ok(evaluator.url.endsWith(`/${evaluator.sha256}.wasm`), evaluator.url);
 });

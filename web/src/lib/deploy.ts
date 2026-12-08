@@ -16,6 +16,7 @@
  * here is what that script and scripts/near/submit.sh read.
  */
 
+import { BEARER_CONTRACT } from "./bearer.ts";
 import type { Network, ServiceFee } from "./near.ts";
 import { sha256Hex } from "./near.ts";
 import type { Transaction } from "./transactions.ts";
@@ -117,6 +118,7 @@ export function initArgs({ network, owner, rulesJson, testSetSha256 }: DeployInp
     rules_json: rulesJson,
     test_set_sha256: testSetSha256,
     ...(SERVICE_FEE[network] ? { service_fee: SERVICE_FEE[network] } : {}),
+    ...(BEARER_CONTRACT[network] ? { bearer: BEARER_CONTRACT[network] } : {}),
   };
 }
 
