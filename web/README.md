@@ -28,6 +28,8 @@ The challenges listed, with a title, the task and the baseline each sponsor publ
 
 Owners can also list a challenge themselves, on-chain, in the [listing registry](../registry/README.md). The board reads the registry for each network in `LISTING_REGISTRY` ([`src/lib/registry.ts`](src/lib/registry.ts)) and adds its listings to the file's, which wins when both list a challenge. It shows a self-listed challenge only if its account runs a known build of the challenge contract, by code hash, and marks it Self-listed: Bakeoff has not reviewed it. A registry that cannot be read leaves the board as it is. Testnet's is `registry.finishr.testnet`; mainnet has none yet, and `scripts/near/deploy-registry.sh` deploys one.
 
+[`public/board.json`](public/board.json) publishes what the board accepts, the challenge contract builds by code hash, the evaluator builds it deploys and the registry on each network, so tools such as the MCP server pick up a new build without a release of their own. A test keeps it the same as the board's code.
+
 ## Design
 
 - **Type.** Geist for text and headings, Geist Mono for hashes and figures, and Instrument Serif italics for the one accent word in a headline. All three are self-hosted.
