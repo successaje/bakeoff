@@ -103,6 +103,37 @@ export function escrowProblem(check: SealCheck, owner: string): string | null {
   return null;
 }
 
+/**
+ * How full the vault is: "holds" when any chain shows a confirmed balance, "arriving" when nothing
+ * is confirmed but deposits are on their way, "empty" when every chain was read and shows nothing,
+ * and "unknown" when the balances could not all be read.
+ */
+export type VaultFill = "holds" | "arriving" | "empty" | "unknown";
+
+export function vaultFill(check: SealCheck): VaultFill {
+  const contents = check.contents ?? [];
+  if (contents.length === 0) return "unknown";
+  const read = contents.filter((c) => !c.error);
+  if (read.some((c) => c.confirmedBase !== "0")) return "holds";
+  if (read.length < contents.length) return "unknown";
+  return read.some((c) => Number(c.pending) > 0) ? "arriving" : "empty";
+}
+
+/**
+ * The warning a vault prize needs when it holds nothing yet, or null. The contract fixes which
+ * vault is the prize, not what it holds, so an empty vault must not pass for a prize.
+ */
+export function emptyVaultWarning(check: SealCheck, audience: "builders" | "owner"): string | null {
+  const fill = vaultFill(check);
+  if (fill !== "empty" && fill !== "arriving") return null;
+  const now = fill === "empty"
+    ? "This vault holds nothing yet."
+    : "Nothing at this vault's addresses is confirmed yet: deposits are on their way and can still fail.";
+  return audience === "builders"
+    ? `${now} The contract fixes which vault is the prize, not what is in it, so the prize is worth only what its addresses hold when it is delivered.`
+    : `${now} You can still escrow it and fund its addresses afterwards, since a sealed vault can only gain. Until then the challenge page warns builders that the prize is empty.`;
+}
+
 /** What the vault holds, as "0.0068 BTC · 0.01 ETH", leaving out empty chains. */
 export function contentsLine(check: SealCheck): string {
   const held = (check.contents ?? []).filter((c) => !c.error && c.confirmedBase !== "0");

@@ -22,17 +22,19 @@ import { sha256Hex } from "./near.ts";
 import type { Transaction } from "./transactions.ts";
 
 /**
- * The contract the board deploys: the reproducible build of commit 13f94a6, with vault prizes, service
- * fees, the NEAR Intents payout and room for attested model answers. Its metadata names that commit,
+ * The contract the board deploys: the reproducible build of commit e6d6b2c, with vault prizes and a
+ * way to return tokens sent by mistake, service fees, the NEAR Intents payout and room for attested
+ * model answers. Its metadata names that commit,
  * so scripts/near/verify-contract.sh can rebuild it and match a deployed copy. The board checks the
  * bytes it serves against this hash before asking the wallet to deploy them. Challenges deployed
- * before it run the build of 582f428 (FsqcVHi6…), which is locked into them and takes no vault.
+ * before it run the build of 13f94a6 (Aw6kphCw…), with vault prizes but no return_token, or, before
+ * 2026-12-08, of 582f428 (FsqcVHi6…), which takes no vault. Each is locked into its challenges.
  */
 export const CONTRACT = {
   path: "contract/bakeoff_contract.wasm",
-  bytes: 223_738,
+  bytes: 229_792,
   /** NEAR's code hash: base58 of the SHA-256 of the code. */
-  codeHash: "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x",
+  codeHash: "2DnYrTzLgmeC24bcWJv4t7ZUEAHghuurSpCqeNGaJ1Ab",
 };
 
 /**
@@ -55,7 +57,7 @@ export const OUTLAYER_CONTRACT: Record<Network, string> = { testnet: "outlayer.t
 
 /**
  * Networks where the contract above is published once as a NEAR global contract (NEP-591), by its
- * code hash. A challenge there references that copy instead of storing its own 224 KB, so it
+ * code hash. A challenge there references that copy instead of storing its own 230 KB, so it
  * costs only its own state, and since it is referenced by hash, what it runs can never change.
  * scripts/near/publish-shared-contract.sh publishes it, burning about 21 NEAR once.
  *
@@ -84,7 +86,7 @@ const CENT = 10n ** 22n;
 /**
  * NEAR to send the new account: storage for its code, rules and starting state, rounded up to
  * 0.01 NEAR. A locked account can never be deleted, so anything beyond what it stores stays with
- * it; this sends what it needs, about 2.3 NEAR, where deploy.sh sends 2.5.
+ * it; this sends what it needs, about 2.35 NEAR, where deploy.sh sends 2.5.
  */
 export function storageDeposit(codeBytes: number, rulesJson: string): bigint {
   const bytes = BigInt(codeBytes) + BigInt(new TextEncoder().encode(rulesJson).length) + STATE_ALLOWANCE_BYTES;

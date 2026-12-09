@@ -1722,3 +1722,134 @@ fn the_contract_never_asks_bearer_to_open_a_vault_or_withdraw() {
     }
     assert_eq!(source.matches("\"nft_transfer\"").count(), 1);
 }
+
+// Tokens sent with a plain nft_transfer, which the challenge can't keep or refuse.
+
+/// The `nft_transfer` calls the last call made to `nft_contract`, as (receiver, token, deposit).
+fn token_transfers(nft_contract: &str) -> Vec<(String, String, NearToken)> {
+    calls_to(nft_contract)
+        .into_iter()
+        .filter(|(method, ..)| method == "nft_transfer")
+        .map(|(_, deposit, args)| {
+            (
+                args["receiver_id"].as_str().unwrap().to_string(),
+                args["token_id"].as_str().unwrap().to_string(),
+                deposit,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_owner_returns_a_token_sent_by_mistake() {
+    let mut contract = open_challenge(5);
+    call_with_gas("owner.testnet", NOW, 50);
+    contract.return_token(account("stray-nft.testnet"), "7".into());
+    assert_eq!(
+        token_transfers("stray-nft.testnet"),
+        [(
+            "owner.testnet".to_string(),
+            "7".to_string(),
+            NearToken::from_yoctonear(1)
+        )]
+    );
+    callback_at(NOW + 1, PromiseResult::Successful(Vec::new()));
+    contract.on_token_returned(account("stray-nft.testnet"), "7".into());
+    assert!(logged("token_returned"));
+    // Nothing else moves: the bounty and the challenge stay as they were.
+    assert_eq!(contract.get_challenge().status, ChallengeStatus::Open);
+    assert_eq!(contract.get_challenge().bounty, near(5));
+}
+
+#[test]
+fn a_return_that_fails_is_recorded() {
+    let mut contract = new_contract();
+    call_with_gas("owner.testnet", NOW, 50);
+    contract.return_token(account("stray-nft.testnet"), "7".into());
+    callback_at(NOW + 1, PromiseResult::Failed);
+    contract.on_token_returned(account("stray-nft.testnet"), "7".into());
+    assert!(logged("token_return_failed") && !logged("token_returned"));
+}
+
+#[test]
+#[should_panic(expected = "only the challenge owner may do this")]
+fn only_the_owner_returns_tokens() {
+    let mut contract = new_contract();
+    call_with_gas("contributor.testnet", NOW, 50);
+    contract.return_token(account("stray-nft.testnet"), "7".into());
+}
+
+#[test]
+#[should_panic(expected = "attach at least 50 Tgas to return the token")]
+fn a_return_needs_the_gas_to_send_the_token() {
+    let mut contract = new_contract();
+    call_with_gas("owner.testnet", NOW, 40);
+    contract.return_token(account("stray-nft.testnet"), "7".into());
+}
+
+#[test]
+#[should_panic(
+    expected = "while the challenge holds its vault prize, no token on its Bearer contract can be returned"
+)]
+fn the_vault_prize_cannot_leave_as_a_returned_token() {
+    let mut contract = open_vault_challenge(5);
+    call_with_gas("owner.testnet", NOW, 50);
+    contract.return_token(account(BEARER), VAULT.into());
+}
+
+/// Bearer may read "046" or "+46" as vault 46, so no id on the Bearer contract is accepted while
+/// the prize is held, not only the prize's own spelling.
+#[test]
+#[should_panic(
+    expected = "while the challenge holds its vault prize, no token on its Bearer contract can be returned"
+)]
+fn the_vault_prize_cannot_leave_under_another_spelling() {
+    let mut contract = open_vault_challenge(5);
+    call_with_gas("owner.testnet", NOW, 50);
+    contract.return_token(account(BEARER), "046".into());
+}
+
+#[test]
+#[should_panic(
+    expected = "while the challenge holds its vault prize, no token on its Bearer contract can be returned"
+)]
+fn a_won_vault_still_owed_cannot_leave_as_a_returned_token() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    vault_sent(&mut contract, NOW + 2, PromiseResult::Failed);
+    assert_eq!(escrowed(&contract).to, Some(account("contributor.testnet")));
+    call_with_gas("owner.testnet", NOW + 3, 50);
+    contract.return_token(account(BEARER), VAULT.into());
+}
+
+#[test]
+fn a_stray_vault_can_be_returned_once_the_prize_is_delivered() {
+    let mut contract = open_vault_challenge(5);
+    let id = submit_at(&mut contract, "contributor.testnet", NOW);
+    settle_at(&mut contract, id, NOW + 1, &passing_verdict());
+    vault_sent(
+        &mut contract,
+        NOW + 2,
+        PromiseResult::Successful(Vec::new()),
+    );
+    assert!(escrowed(&contract).delivered);
+    call_with_gas("owner.testnet", NOW + 3, 50);
+    contract.return_token(account(BEARER), "47".into());
+    assert_eq!(
+        vault_transfers(),
+        [(
+            "owner.testnet".to_string(),
+            "47".to_string(),
+            NearToken::from_yoctonear(1)
+        )]
+    );
+}
+
+#[test]
+fn a_challenge_without_a_vault_prize_returns_any_bearer_token() {
+    let mut contract = vault_challenge();
+    call_with_gas("owner.testnet", NOW, 50);
+    contract.return_token(account(BEARER), VAULT.into());
+    assert_eq!(vault_transfers()[0].0, "owner.testnet");
+}

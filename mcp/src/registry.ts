@@ -19,8 +19,10 @@ export const CHALLENGE_CODE_HASHES = [
   "BRtk1Lbh4vHb92f97678AbwyXpS92XS6sKPDJqmbRrDF",
   "HeXPDJmQgPDfBfYvedbTL3iVyFvX7yZ84NH3s5n3tTGU",
   "FsqcVHi64uFDznY3Vycqo2DgfZtMt9TYGumbNhx3XPu7",
-  // The reproducible build of 13f94a6, with vault prizes, which the board deploys from 2026-12-08.
+  // The reproducible build of 13f94a6, with vault prizes, which the board deployed from 2026-12-08.
   "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x",
+  // The reproducible build of e6d6b2c, which adds return_token, deployed from 2026-12-09.
+  "2DnYrTzLgmeC24bcWJv4t7ZUEAHghuurSpCqeNGaJ1Ab",
 ];
 
 /**

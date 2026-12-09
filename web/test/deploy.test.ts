@@ -13,10 +13,10 @@ const input = { network: "testnet" as const, owner: "kettle.testnet", challenge:
 
 test("the contract the board serves is the reproducible build with vault prizes", async () => {
   assert.equal(code.length, CONTRACT.bytes);
-  // scripts/build-contract.sh builds commit 13f94a6 to this code hash.
-  assert.equal(await codeHash(code), "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x");
+  // scripts/build-contract.sh builds commit e6d6b2c to this code hash.
+  assert.equal(await codeHash(code), "2DnYrTzLgmeC24bcWJv4t7ZUEAHghuurSpCqeNGaJ1Ab");
   // A reproducible build names its commit in the metadata it embeds.
-  assert.ok(new TextDecoder().decode(code).includes("git+https://github.com/successaje/bakeoff?rev=13f94a6343da0845ea43f633b27a600688d0918c"));
+  assert.ok(new TextDecoder().decode(code).includes("git+https://github.com/successaje/bakeoff?rev=e6d6b2c62918e4e5a34d8ead4c0685222af1647f"));
   assert.equal(await codeHash(code), CONTRACT.codeHash);
 });
 
@@ -56,10 +56,10 @@ test("new gets what deploy.sh gives it: the owner, OutLayer, the evaluator, the 
   for (const evaluator of Object.values(EVALUATOR)) assert.ok(evaluator.url.endsWith(`/${evaluator.sha256}.wasm`), evaluator.url);
 });
 
-test("the challenge is sent what it stores, about 2.3 NEAR, rounded up to 0.01", () => {
+test("the challenge is sent what it stores, about 2.35 NEAR, rounded up to 0.01", () => {
   const deposit = storageDeposit(code.length, rulesJson);
   const near = Number(deposit) / 1e24;
-  assert.ok(near > 2.25 && near < 2.35, `got ${near}`);
+  assert.ok(near > 2.3 && near < 2.4, `got ${near}`);
   assert.equal(deposit % 10n ** 22n, 0n);
 });
 
@@ -87,7 +87,7 @@ test("on the shared contract, one transaction uses the published code by hash an
   const tx = deploySharedTransaction(input, CONTRACT.codeHash);
   assert.deepEqual(tx.actions.map((a) => a.type), ["CreateAccount", "Transfer", "UseGlobalContract", "FunctionCall"]);
   const use = tx.actions[2]!;
-  assert.deepEqual(use.type === "UseGlobalContract" && use.params, { contractIdentifier: { codeHash: "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x" } });
+  assert.deepEqual(use.type === "UseGlobalContract" && use.params, { contractIdentifier: { codeHash: CONTRACT.codeHash } });
   const call = tx.actions[3]!;
   assert.deepEqual(call.type === "FunctionCall" && call.params.args, initArgs(input));
   assert.ok(!tx.actions.some((a) => (a.type as string) === "AddKey" || a.type === "DeployContract"));
