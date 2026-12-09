@@ -171,7 +171,7 @@ export function EscrowVault({ challenge, network, bearer, owner, initial = "", o
           throw new Error(`the challenge has not recorded vault ${vaultName(checked.id)}; if it handed it back, it is in your account again. Check the transaction in your wallet.`);
         }} />
       )}
-      <p className="muted small">Your wallet sends the vault to the challenge with <span className="mono">nft_transfer_call</span> on {bearer}, attaching 1 yoctoNEAR. The contract keeps it only from you, before the challenge opens, and only one; anything else goes straight back. Send it this way only: a vault sent with a plain transfer can't be recovered. {testnetBearer && <>Don't have one? <a href="https://bearervault.xyz" target="_blank" rel="noopener noreferrer">Make a vault on Bearer <External /></a>.</>}</p>
+      <p className="muted small">Your wallet sends the vault to the challenge with <span className="mono">nft_transfer_call</span> on {bearer}, attaching 1 yoctoNEAR. The contract keeps it only from you, before the challenge opens, and only one; anything else goes straight back. Send it this way only: a vault sent with a plain transfer isn't a prize, and comes back only when you return it to yourself with the contract's <span className="mono">return_token</span>. {testnetBearer && <>Don't have one? <a href="https://bearervault.xyz" target="_blank" rel="noopener noreferrer">Make a vault on Bearer <External /></a>.</>}</p>
     </div>
   );
 }
