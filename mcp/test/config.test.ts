@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig, resolveConfig } from "../src/config.ts";
-import { CHALLENGE_CODE_HASHES } from "../src/registry.ts";
+import { BUILT_IN, CHALLENGE_CODE_HASHES, KNOWN_EVALUATORS } from "../src/registry.ts";
 
 test("paths in the config file are relative to it and the environment adds to it", async () => {
   const dir = await mkdtemp(join(tmpdir(), "bakeoff-mcp-"));
@@ -44,14 +44,19 @@ type Entry = { challenge: string; owner: string; practice_set?: string | null; l
  * `entries`, and `view_account` gives each account's code hash from `hashes`. `calls` records what
  * the RPC was asked.
  */
-function network(entries: Entry[] = [], hashes: Record<string, string> = {}, opts: { boardUp?: boolean; rpcUp?: boolean } = {}) {
+function network(entries: Entry[] = [], hashes: Record<string, string> = {}, opts: { boardUp?: boolean; rpcUp?: boolean; boardJson?: unknown } = {}) {
   const calls: string[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     if (url === "https://board.example/challenges.json") {
       if (opts.boardUp === false) throw new TypeError("fetch failed");
       return Response.json(board);
     }
-    assert.equal(url, "https://test.rpc.fastnear.com");
+    // A board from before board.json answers 404, and this server keeps to its own lists.
+    if (url === "https://board.example/board.json") {
+      if (opts.boardUp === false) throw new TypeError("fetch failed");
+      return opts.boardJson === undefined ? new Response("not found", { status: 404 }) : Response.json(opts.boardJson);
+    }
+    if (url !== "https://test.rpc.fastnear.com") throw new Error(`unexpected ${url}`);
     if (opts.rpcUp === false) return new Response("unavailable", { status: 503 });
     const { params } = JSON.parse(String(init?.body)) as { params: { request_type: string; account_id: string; args_base64?: string } };
     calls.push(`${params.request_type} ${params.account_id}`);
@@ -150,4 +155,46 @@ test("with the board down, a named self-listed challenge keeps its practice set"
     { id: "x.owner.testnet", practiceSet: "https://kiln.example/practice.json", labelingGuide: undefined, listedBy: "owner.testnet" },
     { id: "a.testnet" },
   ]);
+});
+
+const NEW_BUILD = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin";
+
+test("a contract build the board publishes is accepted without a new release", async () => {
+  assert.ok(!CHALLENGE_CODE_HASHES.includes(NEW_BUILD));
+  const entries = [{ challenge: "x.owner.testnet", owner: "owner.testnet" }];
+  const before = await resolveConfig({ BAKEOFF_BOARD_URL: "https://board.example" }, network(entries, { "x.owner.testnet": NEW_BUILD }).fetchImpl);
+  assert.ok(!before.challenges.some((c) => c.id === "x.owner.testnet"), "an unknown build is left out");
+  assert.deepEqual(before.accepted, BUILT_IN);
+
+  const boardJson = { challenge_code_hashes: [NEW_BUILD], evaluator_sha256: ["f".repeat(64)], listing_registry: { testnet: "registry.finishr.testnet" } };
+  const after = await resolveConfig({ BAKEOFF_BOARD_URL: "https://board.example" }, network(entries, { "x.owner.testnet": NEW_BUILD }, { boardJson }).fetchImpl);
+  assert.ok(after.challenges.some((c) => c.id === "x.owner.testnet" && c.listedBy === "owner.testnet"));
+  assert.deepEqual(after.accepted.challengeCodeHashes, [...CHALLENGE_CODE_HASHES, NEW_BUILD]);
+  assert.deepEqual(after.accepted.evaluators, [...KNOWN_EVALUATORS, "f".repeat(64)]);
+});
+
+test("the board's registry is read, and BAKEOFF_LISTING_REGISTRY still wins", async () => {
+  const boardJson = { challenge_code_hashes: [], evaluator_sha256: [], listing_registry: { testnet: "registry.newer.testnet", mainnet: "registry.bakeoff.near" } };
+  const fromBoard = network([], {}, { boardJson });
+  const config = await resolveConfig({ BAKEOFF_BOARD_URL: "https://board.example" }, fromBoard.fetchImpl);
+  assert.equal(config.listingRegistry, "registry.newer.testnet");
+  assert.deepEqual(fromBoard.calls, ["call_function registry.newer.testnet"]);
+
+  const overridden = network([], {}, { boardJson });
+  const env = await resolveConfig({ BAKEOFF_BOARD_URL: "https://board.example", BAKEOFF_LISTING_REGISTRY: "registry.mine.testnet" }, overridden.fetchImpl);
+  assert.equal(env.listingRegistry, "registry.mine.testnet");
+  const off = network([], {}, { boardJson });
+  await resolveConfig({ BAKEOFF_BOARD_URL: "https://board.example", BAKEOFF_LISTING_REGISTRY: "" }, off.fetchImpl);
+  assert.deepEqual(off.calls, []);
+});
+
+test("a board can only add well-formed builds, never take this release's away", async () => {
+  const boardJson = {
+    challenge_code_hashes: ["not a hash", 42, NEW_BUILD.slice(0, 20)],
+    evaluator_sha256: ["ABCDEF", "g".repeat(64)],
+    listing_registry: { testnet: "registry.bakeoff.near", mainnet: "Not An Account" },
+  };
+  const config = await resolveConfig({ BAKEOFF_BOARD_URL: "https://board.example" }, network([], {}, { boardJson }).fetchImpl);
+  assert.deepEqual(config.accepted, BUILT_IN);
+  assert.equal(config.listingRegistry, "registry.finishr.testnet");
 });

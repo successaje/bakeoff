@@ -297,7 +297,7 @@ export function createServer(config: Config, deps: ServerDeps): McpServer {
         const challenge = offered(challenge_id);
         if (!config.llmApiKey) throw new Error("set BAKEOFF_LLM_API_KEY to a NEAR AI Cloud key to score on the practice set");
         const view = await rpc.getChallenge(challenge_id);
-        const refusal = practiceRunRefusal(challenge, view);
+        const refusal = practiceRunRefusal(challenge, view, config.accepted.evaluators);
         if (refusal) throw new Error(refusal);
         const tickets = JSON.parse(await practiceTickets(challenge)) as unknown[];
         const scored = ticket_limit ? tickets.slice(0, ticket_limit) : tickets;
