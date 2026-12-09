@@ -12,7 +12,7 @@ import { Link } from "react-router";
 import { rpcFor } from "../lib/data.ts";
 import { useAsync } from "../lib/hooks.ts";
 import { type ChallengeView, type Network, nsToDate } from "../lib/near.ts";
-import { canEscrowVault, contentsLine, escrowProblem, isBearerTestnet, readVault, sealCheck, vaultBadge, vaultId, vaultName, vaultPage, vaultStage } from "../lib/bearer.ts";
+import { canEscrowVault, contentsLine, emptyVaultWarning, escrowProblem, isBearerTestnet, readVault, sealCheck, vaultBadge, vaultId, vaultName, vaultPage, vaultStage } from "../lib/bearer.ts";
 import { useSession } from "../lib/session.tsx";
 import * as tx from "../lib/transactions.ts";
 import { External, Lock, Shield } from "./Icons.tsx";
@@ -62,6 +62,8 @@ export function VaultPrizeCard({ id, network, view, onChanged }: { id: string; n
   const sealed = onChain.data ? onChain.data.state.kind === "sealed" : null;
   const signatures = onChain.data?.signatures_requested;
   const holder = onChain.data?.owner_id;
+  // Shown until the vault is delivered: after that, what it holds is its new holder's business.
+  const empty = seal.data && stage?.stage !== "delivered" ? emptyVaultWarning(seal.data, "builders") : null;
   return (
     <div className="card card-pad vault-card">
       <div className="vault-head">
@@ -84,6 +86,7 @@ export function VaultPrizeCard({ id, network, view, onChanged }: { id: string; n
         <div><dt>Escrowed</dt><dd className="small">{nsToDate(vault.escrowed_at)?.toUTCString().replace(" GMT", " UTC") ?? "–"}</dd></div>
         <div><dt>Bearer contract</dt><dd className="mono small break">{bearer}</dd></div>
       </dl>
+      {empty && <p className="notice vault-empty" role="note">{empty}</p>}
       {seal.data?.contents && (
         <ul className="vault-contents">
           {seal.data.contents.map((c) => (
@@ -120,14 +123,14 @@ function SendVault({ id, to, onChanged }: { id: string; to: string; onChanged: (
 export function EscrowVault({ challenge, network, bearer, owner, initial = "", onEscrowed }: { challenge: string; network: Network; bearer: string; owner: string; initial?: string; onEscrowed: () => void }) {
   const { account, send } = useSession();
   const [text, setText] = useState(initial);
-  const [checked, setChecked] = useState<{ id: string; problem: string | null } | null>(null);
+  const [checked, setChecked] = useState<{ id: string; problem: string | null; warning: string | null } | null>(null);
   const id = vaultId(text);
   const testnetBearer = isBearerTestnet(bearer);
   /** Bearer's SDK on bearer.testnet, with the vault's coins; another Bearer contract's own view elsewhere. */
-  const check = async (id: string): Promise<{ problem: string | null; ok: string }> => {
+  const check = async (id: string): Promise<{ problem: string | null; warning: string | null; ok: string }> => {
     if (testnetBearer) {
       const seal = await sealCheck(id);
-      return { problem: escrowProblem(seal, owner), ok: `Sealed, 0 signatures, and yours. It holds ${contentsLine(seal).toLowerCase()}.` };
+      return { problem: escrowProblem(seal, owner), warning: emptyVaultWarning(seal, "owner"), ok: `Sealed, 0 signatures, and yours. It holds ${contentsLine(seal).toLowerCase()}.` };
     }
     const vault = await readVault(rpcFor(network), bearer, id);
     const problem = !vault ? `There is no vault ${vaultName(id)} on ${bearer}.`
@@ -135,7 +138,7 @@ export function EscrowVault({ challenge, network, bearer, owner, initial = "", o
       : vault.signatures_requested > 0 ? "A withdrawal signature was requested for it."
       : vault.owner_id !== owner ? `It's held by ${vault.owner_id}, not by the challenge owner, ${owner}.`
       : null;
-    return { problem, ok: "Sealed, 0 signatures, and yours." };
+    return { problem, warning: null, ok: "Sealed, 0 signatures, and yours." };
   };
   return (
     <div className="vault-escrow">
@@ -143,12 +146,13 @@ export function EscrowVault({ challenge, network, bearer, owner, initial = "", o
         <input className="input mono" value={text} onChange={(e) => { setText(e.target.value); setChecked(null); }} placeholder="Vault number, such as 46" aria-label="Vault number" spellCheck={false} />
         <ActionButton label="Check the seal" disabled={!id} run={async () => {
           if (!id) throw new Error("enter the vault's number");
-          const { problem, ok } = await check(id);
-          setChecked({ id, problem });
+          const { problem, warning, ok } = await check(id);
+          setChecked({ id, problem, warning });
           if (problem) throw new Error(problem);
           return ok;
         }} />
       </div>
+      {checked?.warning && !checked.problem && <p className="notice vault-empty" role="note">{checked.warning}</p>}
       {checked && !checked.problem && (
         <ActionButton primary label={`Escrow vault ${vaultName(checked.id)} as a prize`} run={async () => {
           if (account !== owner) throw new Error(`connect ${owner}'s wallet: the challenge takes a vault only from its owner`);
@@ -167,7 +171,7 @@ export function EscrowVault({ challenge, network, bearer, owner, initial = "", o
           throw new Error(`the challenge has not recorded vault ${vaultName(checked.id)}; if it handed it back, it is in your account again. Check the transaction in your wallet.`);
         }} />
       )}
-      <p className="muted small">Your wallet sends the vault to the challenge with <span className="mono">nft_transfer_call</span> on {bearer}, attaching 1 yoctoNEAR. The contract keeps it only from you, before the challenge opens, and only one; anything else goes straight back. Send it this way only: a vault sent with a plain transfer can't be recovered. {testnetBearer && <>Don't have one? <a href="https://bearervault.xyz" target="_blank" rel="noopener noreferrer">Make a vault on Bearer <External /></a>.</>}</p>
+      <p className="muted small">Your wallet sends the vault to the challenge with <span className="mono">nft_transfer_call</span> on {bearer}, attaching 1 yoctoNEAR. The contract keeps it only from you, before the challenge opens, and only one; anything else goes straight back. Send it this way only: a vault sent with a plain transfer isn't a prize, and comes back only when you return it to yourself with the contract's <span className="mono">return_token</span>. {testnetBearer && <>Don't have one? <a href="https://bearervault.xyz" target="_blank" rel="noopener noreferrer">Make a vault on Bearer <External /></a>.</>}</p>
     </div>
   );
 }

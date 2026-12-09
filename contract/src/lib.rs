@@ -32,6 +32,11 @@
 //! withdrawal, so the vault it hands on is still sealed, with no withdrawal
 //! signature requested. It cannot read what the vault holds on other chains;
 //! it fixes which vault is the prize and keeps it sealed.
+//!
+//! A token sent here with a plain `nft_transfer` is not a prize: that call
+//! doesn't tell the receiver, and the challenge has no keys to move it with.
+//! The owner can return such a token to themselves with `return_token`, except
+//! a token on the challenge's Bearer contract while the vault prize is held.
 
 use near_sdk::json_types::{U128, U64};
 use near_sdk::serde::Deserialize;
@@ -77,7 +82,7 @@ const MAX_VERDICT_BYTES: usize = 1024;
 /// `advance_award` continues from where a call stopped.
 const AWARD_CHECKS_PER_CALL: u32 = 50;
 const EVENT_STANDARD: &str = "bakeoff";
-const EVENT_VERSION: &str = "1.4.0";
+const EVENT_VERSION: &str = "1.5.0";
 
 /// The largest service fee a challenge can be deployed with: 10% of the bounty.
 const MAX_SERVICE_FEE_BPS: u16 = 1_000;
@@ -814,6 +819,60 @@ impl Contract {
         }
     }
 
+    /// Returns a non-fungible token the challenge holds by mistake to the owner, who can pass it
+    /// on to whoever sent it. A token sent with a plain `nft_transfer` lands here without this
+    /// contract hearing of it, so it can neither keep the token as a prize nor hand it back by
+    /// itself, and the challenge has no access keys for anyone to move it with. While the challenge
+    /// holds its vault prize, no token on its Bearer contract can leave this way, whatever id it is
+    /// called by, so the prize goes only to the winner, or to the owner once nobody can win it.
+    /// Attach 50 Tgas.
+    pub fn return_token(&mut self, contract_id: AccountId, token_id: String) {
+        self.assert_owner();
+        require!(
+            env::prepaid_gas() >= VAULT_SEND_GAS,
+            "attach at least 50 Tgas to return the token"
+        );
+        require!(
+            contract_id != env::current_account_id(),
+            "the challenge is not a token contract"
+        );
+        let prize_held = self.vault.as_ref().is_some_and(|vault| !vault.delivered);
+        require!(
+            !(prize_held && self.bearer.as_ref() == Some(&contract_id)),
+            "while the challenge holds its vault prize, no token on its Bearer contract can be returned"
+        );
+        let owner = self.owner.clone();
+        transfer_token(
+            &contract_id,
+            &owner,
+            &token_id,
+            "Returned to the Bakeoff challenge's owner",
+        )
+        .then(
+            Self::ext(env::current_account_id())
+                .with_static_gas(VAULT_CALLBACK_GAS)
+                .on_token_returned(contract_id, token_id),
+        )
+        .detach();
+    }
+
+    /// Records whether a token returned with `return_token` reached the owner.
+    #[private]
+    pub fn on_token_returned(&mut self, contract_id: AccountId, token_id: String) {
+        let returned = matches!(
+            env::promise_result_checked(0, 64),
+            Ok(_) | Err(PromiseError::TooLong(_))
+        );
+        emit(
+            if returned {
+                "token_returned"
+            } else {
+                "token_return_failed"
+            },
+            json!({ "contract": contract_id, "token_id": token_id, "to": self.owner }),
+        );
+    }
+
     /// Freezes the challenge's commitments and admits submissions from anyone
     /// until `closes_at`, in nanoseconds since the Unix epoch.
     pub fn open(&mut self, closes_at: U64) {
@@ -1015,15 +1074,7 @@ impl Contract {
         } else {
             "Bakeoff prize returned to the challenge owner"
         };
-        Promise::new(bearer)
-            .function_call(
-                "nft_transfer",
-                json!({ "receiver_id": to, "token_id": vault.token_id, "memo": memo })
-                    .to_string()
-                    .into_bytes(),
-                ONE_YOCTO,
-                VAULT_TRANSFER_GAS,
-            )
+        transfer_token(&bearer, &to, &vault.token_id, memo)
             .then(
                 Self::ext(env::current_account_id())
                     .with_static_gas(VAULT_CALLBACK_GAS)
@@ -1215,6 +1266,24 @@ fn judge_output(
     } else {
         (EvaluationStatus::Failed, verdict.reasons, Some(raw))
     }
+}
+
+/// NEP-171's `nft_transfer` of `token_id` on `contract` to `receiver`, with the 1 yoctoNEAR the
+/// standard requires: the only way this contract moves a token, the vault prize included.
+fn transfer_token(
+    contract: &AccountId,
+    receiver: &AccountId,
+    token_id: &str,
+    memo: &str,
+) -> Promise {
+    Promise::new(contract.clone()).function_call(
+        "nft_transfer",
+        json!({ "receiver_id": receiver, "token_id": token_id, "memo": memo })
+            .to_string()
+            .into_bytes(),
+        ONE_YOCTO,
+        VAULT_TRANSFER_GAS,
+    )
 }
 
 fn emit(event: &str, data: serde_json::Value) {
