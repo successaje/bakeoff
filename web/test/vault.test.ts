@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canEscrowVault, contentsLine, escrowProblem, isBearerTestnet, type SealCheck, vaultBadge, vaultId, vaultName, vaultPage, vaultStage } from "../src/lib/bearer.ts";
+import { canEscrowVault, contentsLine, emptyVaultWarning, escrowProblem, isBearerTestnet, type SealCheck, vaultBadge, vaultFill, vaultId, vaultName, vaultPage, vaultStage } from "../src/lib/bearer.ts";
 import type { ChallengeView, VaultPrize } from "../src/lib/near.ts";
 import { commandsOf, emptyDraft, issuesOf } from "../src/lib/setup.ts";
 import * as tx from "../src/lib/transactions.ts";
@@ -59,6 +59,23 @@ test("contents are named by what is confirmed, and empty chains are left out", (
   assert.equal(contentsLine(check({ contents: [coin("BTC", "0.00684666"), coin("ETH", "0"), coin("SOL", "0.5")] })), "0.00684666 BTC · 0.5 SOL");
   assert.equal(contentsLine(check({ contents: [coin("BTC", "0")] })), "Nothing confirmed yet");
   assert.equal(contentsLine(check({ contents: null })), "Contents not read");
+});
+
+test("an empty vault prize is called out to builders and to the owner escrowing it", () => {
+  const chain = (confirmedBase: string, pending = "0", error?: string) => ({ chain: "btc" as const, asset: "BTC", network: "", address: "", confirmed: confirmedBase, pending, confirmedBase, source: "", explorerUrl: "", ...(error ? { error } : {}) });
+  assert.equal(vaultFill(check({ contents: [chain("0"), chain("684666")] })), "holds");
+  assert.equal(vaultFill(check({ contents: [chain("684666"), chain("0", "0", "timeout")] })), "holds");
+  assert.equal(vaultFill(check({ contents: [chain("0"), chain("0", "0.01")] })), "arriving");
+  assert.equal(vaultFill(check({ contents: [chain("0"), chain("0")] })), "empty");
+  assert.equal(vaultFill(check({ contents: [chain("0"), chain("0", "0", "timeout")] })), "unknown");
+  assert.equal(vaultFill(check({ contents: null })), "unknown");
+
+  const empty = check({ contents: [chain("0"), chain("0")] });
+  assert.match(emptyVaultWarning(empty, "builders")!, /holds nothing yet.*worth only what its addresses hold/);
+  assert.match(emptyVaultWarning(empty, "owner")!, /holds nothing yet.*fund its addresses afterwards/);
+  assert.match(emptyVaultWarning(check({ contents: [chain("0", "0.01")] }), "builders")!, /on their way and can still fail/);
+  assert.equal(emptyVaultWarning(check({ contents: [chain("684666")] }), "builders"), null);
+  assert.equal(emptyVaultWarning(check({ contents: null }), "builders"), null);
 });
 
 test("vaults are named and linked the way Bearer names them", () => {
