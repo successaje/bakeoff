@@ -121,7 +121,7 @@ function summary(challenge: ChallengeConfig, view: ChallengeView, now: number) {
 export function createServer(config: Config, deps: ServerDeps): McpServer {
   const rpc = deps.rpc;
   const budget = new SubmissionBudget(config.maxSubmissions);
-  const server = new McpServer({ name: "bakeoff", version: "0.1.1" });
+  const server = new McpServer({ name: "bakeoff", version: "0.1.2" });
 
   // Tools act only on configured challenges, so text an agent reads elsewhere
   // cannot steer it into submitting to another contract.
