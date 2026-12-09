@@ -1,0 +1,17 @@
+{
+  "about": "What this Bakeoff board accepts, for tools such as bakeoff-mcp: builds of the challenge contract by NEAR code hash, the evaluator builds it deploys challenges with by SHA-256, and the listing registry on each network. web/test/board-json.test.ts keeps it the same as the board's own code.",
+  "challenge_code_hashes": [
+    "BRtk1Lbh4vHb92f97678AbwyXpS92XS6sKPDJqmbRrDF",
+    "HeXPDJmQgPDfBfYvedbTL3iVyFvX7yZ84NH3s5n3tTGU",
+    "FsqcVHi64uFDznY3Vycqo2DgfZtMt9TYGumbNhx3XPu7",
+    "Aw6kphCwySJodTHMeKbY3evTqW1iR6NkujkDh1GTUe4x",
+    "2DnYrTzLgmeC24bcWJv4t7ZUEAHghuurSpCqeNGaJ1Ab"
+  ],
+  "evaluator_sha256": [
+    "c4d75cb773a251f83a5f519c8bf496ba3933d75ee56ed985f45216d6da7e43b0",
+    "e168863655d99382a4ab5e6fd1d112d47cbfe57c827d44530610eddfab5e4081"
+  ],
+  "listing_registry": {
+    "testnet": "registry.finishr.testnet"
+  }
+}

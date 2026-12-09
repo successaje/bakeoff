@@ -9,6 +9,7 @@ import type { Config } from "../src/config.ts";
 import { type RunOptions, sha256Hex } from "../src/evaluator.ts";
 import { createServer } from "../src/server.ts";
 import { CHALLENGE, challengeView, config, FakeChain, FakeCli, FakeClock } from "./fakes.ts";
+import { BUILT_IN } from "../src/registry.ts";
 
 const WASM = new TextEncoder().encode("\0asm pinned build");
 
@@ -172,4 +173,12 @@ test("a challenge from the board is not marked as self-listed", async () => {
   const { call } = await connect();
   const listed = (await call("list_challenges")).json() as { challenges: Record<string, unknown>[] };
   assert.ok(!("self_listed" in listed.challenges[0]!));
+});
+
+test("a self-listed challenge is practised on an evaluator build the board names", async () => {
+  const accepted = { ...BUILT_IN, evaluators: [...BUILT_IN.evaluators, sha256Hex(WASM)] };
+  const { call, runs } = await connect({ accepted }, "owner.testnet");
+  const scored = await call("score_on_practice", { challenge_id: CHALLENGE, config_json: "{}" });
+  assert.ok(!scored.isError, scored.text);
+  assert.equal(runs.length, 1);
 });

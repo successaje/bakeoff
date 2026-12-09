@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { NearRpc } from "./near.ts";
-import { LISTING_REGISTRY, mergeChallenges, selfListedChallenges } from "./registry.ts";
+import { type Accepted, boardAccepted, BUILT_IN, LISTING_REGISTRY, mergeChallenges, selfListedChallenges, withBuiltIns } from "./registry.ts";
 
 export type Network = "testnet" | "mainnet";
 
@@ -40,6 +40,8 @@ export interface Config {
   boardUrl: string;
   /** The listing registry whose challenges join the board's when no config file is given. */
   listingRegistry?: string;
+  /** The contract and evaluator builds this server accepts: its own, and the board's when it is read. */
+  accepted: Accepted;
 }
 
 /** The public board: its /challenges.json lists every challenge with its practice set and labeling guide. */
@@ -109,6 +111,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     boardUrl: (env.BAKEOFF_BOARD_URL ?? BOARD_URL).replace(/\/+$/, ""),
     // Set but empty turns the registry off.
     listingRegistry: (env.BAKEOFF_LISTING_REGISTRY ?? LISTING_REGISTRY[network]) || undefined,
+    accepted: BUILT_IN,
   };
 }
 
@@ -134,19 +137,25 @@ export async function boardChallenges(boardUrl: string, network: Network, fetchI
 /**
  * The configuration to run with. A config file (BAKEOFF_MCP_CONFIG) is used as it is. Without
  * one, the challenges come from the board's list for the network plus those listed in the
- * network's listing registry, narrowed to BAKEOFF_CHALLENGES when that is set. A registry that
- * cannot be read is skipped. If the board cannot be read, BAKEOFF_CHALLENGES alone still works,
+ * network's listing registry, narrowed to BAKEOFF_CHALLENGES when that is set. The board's
+ * /board.json adds the contract builds, evaluator builds and registry it accepts to this release's
+ * own, so a newer build needs no new release. A registry that cannot be read is skipped. If the board cannot be read, BAKEOFF_CHALLENGES alone still works,
  * with practice sets only for self-listed challenges.
  */
 export async function resolveConfig(env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): Promise<Config & { source: string }> {
-  const config = loadConfig(env);
+  let config = loadConfig(env);
   if (env.BAKEOFF_MCP_CONFIG) return { ...config, source: env.BAKEOFF_MCP_CONFIG };
   const wanted = config.challenges.map((c) => c.id);
-  const registry = config.listingRegistry;
-  const [board, selfListed] = await Promise.all([
+  const [board, accepted] = await Promise.all([
     boardChallenges(config.boardUrl, config.network, fetchImpl).then((list) => ({ list }), (error: Error) => ({ error })),
-    registry ? selfListedChallenges(registry, new NearRpc(config.rpcUrl, fetchImpl)).catch(() => null) : null,
+    boardAccepted(config.boardUrl, fetchImpl).then(withBuiltIns, () => BUILT_IN),
   ]);
+  // BAKEOFF_LISTING_REGISTRY, set even empty, wins over the board's.
+  const registry = env.BAKEOFF_LISTING_REGISTRY !== undefined ? config.listingRegistry : accepted.listingRegistry[config.network];
+  const selfListed = registry
+    ? await selfListedChallenges(registry, new NearRpc(config.rpcUrl, fetchImpl), accepted.challengeCodeHashes).catch(() => null)
+    : null;
+  config = { ...config, accepted, listingRegistry: registry };
   const pick = (listed: ChallengeConfig[]) => (wanted.length ? wanted.map((id) => listed.find((c) => c.id === id) ?? { id }) : listed);
   const fromRegistry = selfListed ? ` and the listing registry ${registry}` : "";
   if ("error" in board) {

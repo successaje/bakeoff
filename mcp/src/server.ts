@@ -121,7 +121,7 @@ function summary(challenge: ChallengeConfig, view: ChallengeView, now: number) {
 export function createServer(config: Config, deps: ServerDeps): McpServer {
   const rpc = deps.rpc;
   const budget = new SubmissionBudget(config.maxSubmissions);
-  const server = new McpServer({ name: "bakeoff", version: "0.1.1" });
+  const server = new McpServer({ name: "bakeoff", version: "0.1.2" });
 
   // Tools act only on configured challenges, so text an agent reads elsewhere
   // cannot steer it into submitting to another contract.
@@ -297,7 +297,7 @@ export function createServer(config: Config, deps: ServerDeps): McpServer {
         const challenge = offered(challenge_id);
         if (!config.llmApiKey) throw new Error("set BAKEOFF_LLM_API_KEY to a NEAR AI Cloud key to score on the practice set");
         const view = await rpc.getChallenge(challenge_id);
-        const refusal = practiceRunRefusal(challenge, view);
+        const refusal = practiceRunRefusal(challenge, view, config.accepted.evaluators);
         if (refusal) throw new Error(refusal);
         const tickets = JSON.parse(await practiceTickets(challenge)) as unknown[];
         const scored = ticket_limit ? tickets.slice(0, ticket_limit) : tickets;

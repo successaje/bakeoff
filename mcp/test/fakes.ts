@@ -1,6 +1,7 @@
 /** Test doubles for the chain, near-cli and the evaluator. */
 
 import type { Config } from "../src/config.ts";
+import { BUILT_IN } from "../src/registry.ts";
 import type { ChallengeView, EvaluationView, NearRpc } from "../src/near.ts";
 import type { CliResult } from "../src/submit.ts";
 
@@ -110,6 +111,7 @@ export function config(overrides: Partial<Config> = {}): Config {
     maxSubmissions: 3,
     cacheDir: "/nonexistent",
     boardUrl: "https://board.example",
+    accepted: BUILT_IN,
     ...overrides,
   };
 }
