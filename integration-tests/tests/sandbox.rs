@@ -1530,3 +1530,100 @@ async fn a_vault_transfer_that_fails_stays_owed_and_is_sent_again() -> Result<()
     ensure_sealed_with(&bearer, &id, contributor.id()).await?;
     Ok(())
 }
+
+/// `holder` sends vault `id` to `receiver` with a plain `nft_transfer`, which calls no hook: the
+/// mistake `return_token` is there for.
+async fn plain_transfer(
+    bearer: &Contract,
+    holder: &Account,
+    receiver: &AccountId,
+    id: &str,
+) -> Result<()> {
+    holder
+        .call(bearer.id(), "nft_transfer")
+        .args_json(json!({"receiver_id": receiver, "token_id": id}))
+        .deposit(ONE_YOCTO)
+        .transact()
+        .await?
+        .into_result()?;
+    Ok(())
+}
+
+async fn return_token(
+    setup: &Setup,
+    nft_contract: &AccountId,
+    id: &str,
+) -> Result<ExecutionFinalResult> {
+    Ok(setup
+        .owner
+        .call(setup.challenge.id(), "return_token")
+        .args_json(json!({"contract_id": nft_contract, "token_id": id}))
+        .gas(Gas::from_tgas(50))
+        .transact()
+        .await?)
+}
+
+/// A token sent with a plain `nft_transfer` lands without the challenge hearing of it, and the
+/// challenge has no keys to move it. The owner returns it to themselves with `return_token`. While
+/// a vault prize is held, nothing on the challenge's Bearer contract can leave that way, under any
+/// spelling of its id; a token on another contract still can.
+#[tokio::test]
+#[ignore = "needs built contract wasm; run scripts/test-sandbox.sh"]
+async fn a_token_sent_with_a_plain_transfer_goes_back_to_the_owner() -> Result<()> {
+    let (setup, bearer) = setup_with_bearer().await?;
+    let challenge = setup.challenge.id();
+    let stranger = setup.worker.dev_create_account().await?;
+
+    let stray = mint_vault(&bearer, &stranger).await?;
+    plain_transfer(&bearer, &stranger, challenge, &stray).await?;
+    ensure_sealed_with(&bearer, &stray, challenge).await?;
+    let view = challenge_view(&setup.challenge).await?;
+    ensure!(
+        view["vault"].is_null(),
+        "a plain transfer was recorded as a prize: {view}"
+    );
+
+    let returned = return_token(&setup, bearer.id(), &stray)
+        .await?
+        .into_result()?;
+    ensure!(
+        returned
+            .logs()
+            .iter()
+            .any(|log| log.contains("\"event\":\"token_returned\"")),
+        "no token_returned event: {:?}",
+        returned.logs()
+    );
+    ensure_sealed_with(&bearer, &stray, setup.owner.id()).await?;
+
+    // With a vault prize escrowed, no token on the Bearer contract leaves this way.
+    let prize = mint_vault(&bearer, &setup.owner).await?;
+    ensure!(transfer_call(&bearer, &setup.owner, challenge, &prize).await?);
+    let second = mint_vault(&bearer, &stranger).await?;
+    plain_transfer(&bearer, &stranger, challenge, &second).await?;
+    for id in [
+        prize.clone(),
+        format!("0{prize}"),
+        format!("+{prize}"),
+        second.clone(),
+    ] {
+        let refused = return_token(&setup, bearer.id(), &id).await?;
+        ensure!(
+            refused.is_failure()
+                && format!("{refused:?}").contains("no token on its Bearer contract"),
+            "return_token({id}) was not refused: {refused:?}"
+        );
+    }
+    ensure_sealed_with(&bearer, &prize, challenge).await?;
+    ensure_sealed_with(&bearer, &second, challenge).await?;
+
+    // A token on another NFT contract is still returned.
+    let other = deploy_bearer(&setup.worker, "another-nft-contract").await?;
+    let foreign = mint_vault(&other, &stranger).await?;
+    plain_transfer(&other, &stranger, challenge, &foreign).await?;
+    return_token(&setup, other.id(), &foreign)
+        .await?
+        .into_result()?;
+    ensure_sealed_with(&other, &foreign, setup.owner.id()).await?;
+    Ok(())
+}
